@@ -42,6 +42,20 @@ static ToyotaFrames::CommMonitor comm(MAX_FAILURES);
 static ToyotaFrames::OverspeedCut overspeed;
 static uint8_t mth_status = 0; // MTH byte 1 of the last good GS450h frame
 
+// GS450H inverter loss detection. The inverter only answers when it is
+// powered, so several RX timeouts in a row mean it has been switched off
+// (for example in MOD_OFF) while the STM32 keeps running.
+static const uint8_t INVERTER_LOST_TIMEOUTS = 3; // about 80 ms with no MTH
+static uint8_t consecutive_rx_timeouts = 0;
+
+// GS450H start-up shutdown hold. Bit 2 of HTM bytes 16, 37 and 60 is the
+// MG1, MG2 and boost converter shutdown command. The OEM HV-ECU keeps all
+// three set, with zero torque, until about 0.84 s after the inverter first
+// reports ready. Counted down once per Task1Ms() call.
+static const uint16_t STARTUP_SHUTDOWN_HOLD_MS = 850;
+static const uint8_t HTM_SHUTDOWN_BIT = 0x04;
+static uint16_t startup_shutdown_hold_ms = 0;
+
 // Double buffering for DMA to prevent data corruption
 static uint8_t rx_buffer_a[140];
 static uint8_t rx_buffer_b[140];
@@ -539,6 +553,8 @@ static void StartVariant(uint8_t firstState, uint8_t invStatus,
   mg2_torque = 0;
   statusInv = 0;
   comm = ToyotaFrames::CommMonitor(MAX_FAILURES);
+  consecutive_rx_timeouts = 0;
+  startup_shutdown_hold_ms = 0;
 }
 
 void GS450HClass::SetPrius() {
@@ -562,6 +578,38 @@ void GS450HClass::SetGS300H() {
   DriveType = IS300H;
 }
 
+// Start the GS450H link-up again from the setup frame, exactly as after an
+// STM32 reset, so that the next inverter power-up gets the same start-up
+// sequence as the first one.
+static void RestartGs450hLinkUp() {
+  inv_status = 1;
+  startup_shutdown_hold_ms = 0; // restarts when the inverter is ready again
+
+  // The last good MTH frame said "ready". Forget it, or the setup-frame
+  // branch would switch straight back to run frames.
+  mth_status = 0;
+}
+
+// While the start-up hold is running, send MG1, MG2 and the boost converter
+// the shutdown command and zero torque. Afterwards, clear the shutdown bits.
+static void ApplyStartupShutdownHold() {
+  static const uint8_t torqueBytes[] = {5, 6, 11, 12, 26, 27, 32, 33, 75, 76};
+  static const uint8_t shutdownBytes[] = {16, 37, 60};
+  const bool hold = startup_shutdown_hold_ms > 0;
+
+  if (hold) {
+    for (uint8_t index : torqueBytes)
+      htm_data[index] = 0;
+  }
+
+  for (uint8_t index : shutdownBytes) {
+    if (hold)
+      htm_data[index] |= HTM_SHUTDOWN_BIT;
+    else
+      htm_data[index] &= ~HTM_SHUTDOWN_BIT;
+  }
+}
+
 void GS450HClass::Task1Ms() {
   // Update debug parameters
   Param::SetInt(Param::DMA_RxComplete, rx_complete_flag ? 1 : 0);
@@ -569,6 +617,9 @@ void GS450HClass::Task1Ms() {
   Param::SetInt(Param::DMA_RxTimeout, rx_timeout);
   Param::SetInt(Param::DMA_ConsecFail, comm.Failures());
   Param::SetInt(Param::HTM_State, htm_state);
+
+  if (DriveType == GS450H && startup_shutdown_hold_ms > 0)
+    startup_shutdown_hold_ms--;
 
   switch (htm_state) {
   case 0:
@@ -599,8 +650,13 @@ void GS450HClass::Task1Ms() {
     } else {
       tx_complete_flag = false;
       dma_write(htm_data_setup, 80);
-      if (mth_status != 0)
+      if (mth_status != 0) {
         inv_status--; // byte 1 of the last good MTH frame
+
+        // The inverter has just reported ready: start the shutdown hold.
+        if (inv_status == 0)
+          startup_shutdown_hold_ms = STARTUP_SHUTDOWN_HOLD_MS;
+      }
       if (mth_status == 0)
         inv_status = 1;
     }
@@ -616,8 +672,12 @@ void GS450HClass::Task1Ms() {
     break;
   case 3:
     // Wait for RX completion with timeout
-    if (ReceiveMth(ToyotaFrames::ReadMthGs450h))
+    if (ReceiveMth(ToyotaFrames::ReadMthGs450h)) {
+      // No MTH for several frames in a row: the inverter was switched off.
+      if (consecutive_rx_timeouts == INVERTER_LOST_TIMEOUTS)
+        RestartGs450hLinkUp();
       htm_state++;
+    }
     break;
   case 4:
     Param::SetInt(Param::torque,
@@ -626,6 +686,8 @@ void GS450HClass::Task1Ms() {
 
     ToyotaFrames::BuildHtmGs450h(htm_data, mg1_torque, mg2_torque, mg1_speed,
                                  mg2_speed);
+
+    ApplyStartupShutdownHold();
 
     Param::SetInt(Param::MG1Raw, htm_data[5] | (htm_data[6] << 8));
     Param::SetInt(Param::MG1Raw2, htm_data[75] | (htm_data[76] << 8));
@@ -786,6 +848,7 @@ bool GS450HClass::ReceiveMth(bool (*readMth)(const uint8_t *,
                                              ToyotaFrames::MthData &)) {
   if (rx_complete_flag) {
     rx_complete_flag = false;
+    consecutive_rx_timeouts = 0;
     // Check the frame just received - processing_rx_buffer was swapped by ISR
     ToyotaFrames::MthData mth;
     if (readMth(processing_rx_buffer, mth)) {
@@ -802,6 +865,8 @@ bool GS450HClass::ReceiveMth(bool (*readMth)(const uint8_t *,
     }
   } else if (++rx_timeout > RX_TIMEOUT_MS) {
     comm.FrameBad(); // Move on despite timeout
+    if (consecutive_rx_timeouts < INVERTER_LOST_TIMEOUTS)
+      consecutive_rx_timeouts++;
   } else {
     return false;
   }
