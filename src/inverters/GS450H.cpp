@@ -382,6 +382,129 @@ float GS450HClass::GetMotorTemperature() {
   return float(tmpm);
 }
 
+// GS450H take-up shaper. Softens the MG2 request when it leaves zero, so the
+// first step on the wire is small like the OEM Lexus, instead of the 35 count
+// (4.4 Nm) step ZV sends today. All values are HTM request counts (8 = 1 Nm),
+// and one "frame" means 7 ms, the normal GS450H HTM period.
+//   GsTakeup and GsZeroEase both 0 switches the whole shaper off (old behaviour).
+//   GsTakeupAcc  = how much the allowed rise grows each frame while the output
+//                  is below GsTakeupBand. The allowed rise starts at 0, so the
+//                  output leaves zero gently, then speeds up.
+//   GsTakeup     = the most the output may rise per frame. Above GsTakeupBand
+//                  the allowed rise stays at this value.
+//   GsZeroEase   = on a reversal (request on the other side of zero) the output
+//                  is brought back to zero at this rate. 0 = no easing.
+//   GsZeroHold   = after a reversal reaches zero, hold zero this long (ms).
+static int32_t takeup_out_x100 = 0;  // shaped MG2 request, counts x100
+static int32_t takeup_rate_x100 = 0; // allowed rise per frame, counts x100
+static int16_t takeup_hold_ms = 0;   // time left of the zero hold
+static uint16_t takeup_ms = 0;       // millisecond counter, from Task1Ms()
+static uint16_t takeup_last_ms = 0;  // counter value at the previous HTM frame
+
+static int16_t ShapeMg2Takeup(int16_t target) {
+  int step = Param::GetInt(Param::GsTakeup);
+  int zeroEase = Param::GetInt(Param::GsZeroEase);
+  uint16_t now = takeup_ms;
+  uint16_t dt = (uint16_t)(now - takeup_last_ms);
+  takeup_last_ms = now;
+
+  if (step == 0 && zeroEase == 0) {
+    // Shaper off: pass the request straight through.
+    takeup_out_x100 = target * 100;
+    takeup_rate_x100 = 0;
+    takeup_hold_ms = 0;
+    return target;
+  }
+
+  int accel_x100 = (int)(Param::GetFloat(Param::GsTakeupAcc) * 100.0f);
+  int band = Param::GetInt(Param::GsTakeupBand);
+  int zeroHold = Param::GetInt(Param::GsZeroHold);
+
+  // Scale the per-frame amounts by the time since the last frame. A long gap
+  // (idle frames every 27 ms) is limited to two frames so it cannot jump.
+  if (dt > 14)
+    dt = 14;
+  int32_t scale = dt * 100 / 7; // 100 = one 7 ms frame
+
+  int32_t out = takeup_out_x100 / 100; // truncates toward zero
+
+  // 1. Reversal: the request is on the other side of zero.
+  if (zeroEase > 0 && out != 0 &&
+      ((target > 0 && out < 0) || (target < 0 && out > 0))) {
+    int32_t ease = zeroEase * scale / 100;
+    if (ease < 1)
+      ease = 1;
+    if (out > 0)
+      out = (out - ease < 0) ? 0 : out - ease;
+    else
+      out = (out + ease > 0) ? 0 : out + ease;
+    takeup_out_x100 = out * 100;
+    if (out == 0)
+      takeup_hold_ms = zeroHold;
+    takeup_rate_x100 = 0;
+    return (int16_t)out;
+  }
+
+  // 2. Zero hold after a reversal has reached zero.
+  if (takeup_hold_ms > 0) {
+    takeup_hold_ms -= dt;
+    if (takeup_hold_ms > 0) {
+      takeup_out_x100 = 0;
+      return 0;
+    }
+    takeup_hold_ms = 0;
+  }
+
+  // 3. Take-up and lift-off.
+  //    Moving away from zero: limited rise (grows up to GsTakeup).
+  //    Coming back toward zero on the same side: follow straight away.
+  //    Opposite side with GsZeroEase = 0: go to zero straight away, then the
+  //    rise on the new side is limited as a normal take-up.
+  int32_t out_x100 = takeup_out_x100;
+  int32_t tgt_x100 = (int32_t)target * 100;
+  bool towardZeroSameSide = (out_x100 > 0 && tgt_x100 >= 0 && tgt_x100 < out_x100) ||
+                            (out_x100 < 0 && tgt_x100 <= 0 && tgt_x100 > out_x100);
+  bool opposite = (out_x100 > 0 && tgt_x100 < 0) || (out_x100 < 0 && tgt_x100 > 0);
+
+  if (towardZeroSameSide) {
+    out_x100 = tgt_x100;
+    takeup_rate_x100 = 0;
+  } else if (opposite) {
+    out_x100 = 0;
+    takeup_rate_x100 = 0;
+  } else if (step == 0) {
+    // Take-up limiting off (only the reversal easing is on): follow.
+    out_x100 = tgt_x100;
+  } else if (accel_x100 == 0) {
+    // No soft start: use the plain GsTakeup rise limit from the first frame.
+    takeup_rate_x100 = step * 100;
+    int32_t inc = takeup_rate_x100 * scale / 100;
+    if (tgt_x100 > out_x100)
+      out_x100 = MIN(tgt_x100, out_x100 + inc);
+    else if (tgt_x100 < out_x100)
+      out_x100 = MAX(tgt_x100, out_x100 - inc);
+  } else {
+    if (ABS(out) < band)
+      takeup_rate_x100 += accel_x100 * scale / 100;
+    else
+      takeup_rate_x100 = step * 100;
+    if (takeup_rate_x100 > step * 100)
+      takeup_rate_x100 = step * 100;
+
+    int32_t inc = takeup_rate_x100 * scale / 100;
+    if (tgt_x100 > out_x100)
+      out_x100 = MIN(tgt_x100, out_x100 + inc);
+    else if (tgt_x100 < out_x100)
+      out_x100 = MAX(tgt_x100, out_x100 - inc);
+  }
+
+  if (out_x100 == 0)
+    takeup_rate_x100 = 0;
+  takeup_out_x100 = out_x100;
+
+  return (int16_t)(takeup_out_x100 / 100);
+}
+
 // 100 ms code
 void GS450HClass::Task100Ms() {
   if (DriveType == GS450H) {
@@ -589,6 +712,8 @@ void GS450HClass::Task1Ms() {
   if (DriveType == GS450H && startup_shutdown_hold_ms > 0)
     startup_shutdown_hold_ms--;
 
+  takeup_ms++; // millisecond counter for the take-up shaper
+
   switch (htm_state) {
   case 0:
     // Start DMA read using double buffer - DMA writes to active_rx_buffer, we
@@ -691,7 +816,7 @@ void GS450HClass::Task1Ms() {
       }
     }
     break;
-  case 4:
+  case 4: {
     // -3500 (reverse) to 3500 (forward)
 
     // speed feedback
@@ -709,9 +834,11 @@ void GS450HClass::Task1Ms() {
     htm_data[11] = htm_data[5];
     htm_data[12] = htm_data[6];
 
-    // mg2
-    htm_data[26] = (mg2_torque) & 0xFF; // positive is forward
-    htm_data[27] = ((mg2_torque) >> 8) & 0xFF;
+    // mg2. The take-up shaper softens the request when leaving zero.
+    // Both copies (26-27 and 32-33) get the same shaped value.
+    int16_t mg2_shaped = ShapeMg2Takeup(mg2_torque);
+    htm_data[26] = (mg2_shaped) & 0xFF; // positive is forward
+    htm_data[27] = ((mg2_shaped) >> 8) & 0xFF;
     htm_data[32] = htm_data[26];
     htm_data[33] = htm_data[27];
 
@@ -748,6 +875,7 @@ void GS450HClass::Task1Ms() {
 
     htm_state = 0;
     break;
+  }
 
   /***** Demo code for Gen3 Prius/Auris direct communications! */
   case 5:
