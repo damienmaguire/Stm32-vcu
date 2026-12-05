@@ -26,7 +26,7 @@
    2. Temporary parameters (id = 0)
    3. Display values
  */
-// Next param id (increase when adding new parameter!): 178
+// Next param id (increase when adding new parameter!): 185
 // Gs2Slew, Gs1Slew, GsFlagStep and GsTqBand shape GS450H inverter torque.
 // The OEM addresses are in GS450H.cpp. The GS450h vehicle class uses
 // VehicleCan only.
@@ -91,6 +91,14 @@
   PARAM_ENTRY(CAT_THROTTLE, throtdead, "%", 0, 50, 10, 76)                     \
   PARAM_ENTRY(CAT_THROTTLE, RegenBrakeLight, "%", -100, 0, -15, 128)           \
   PARAM_ENTRY(CAT_THROTTLE, throtrpmfilt, "rpm/10ms", 0.1, 200, 15, 131)       \
+  /* Global torque stage (torque_stage.h). All 0 = off, as before. */          \
+  PARAM_ENTRY(CAT_THROTTLE, TqJerk, "%/s²", 0, 2000, 0, 178)                   \
+  PARAM_ENTRY(CAT_THROTTLE, TqRate, "%/s", 0, 1000, 0, 179)                    \
+  PARAM_ENTRY(CAT_THROTTLE, TqEase, "ms", 0, 500, 0, 180)                      \
+  PARAM_ENTRY(CAT_THROTTLE, TqLift, "ms", 0, 200, 0, 181)                      \
+  PARAM_ENTRY(CAT_THROTTLE, TqHold, "ms", 0, 1000, 0, 182)                     \
+  PARAM_ENTRY(CAT_THROTTLE, TqDamp, "Nm/krpm", 0, 100, 0, 183)                 \
+  PARAM_ENTRY(CAT_THROTTLE, TqDampHz, "Hz", 0, 12, 0, 184)                     \
   PARAM_ENTRY(CAT_LEXUS, Gear, LOWHIGH, 0, 3, 0, 27)                           \
   PARAM_ENTRY(CAT_LEXUS, OilPump, "%", 0, 100, 50, 28)                         \
   PARAM_ENTRY(CAT_LEXUS, Gs2Slew, "dig", 1, 4000, 54, 168)                     \
@@ -336,9 +344,10 @@
   VALUE_ENTRY(GsRrB, "kph", 2154)                                              \
   VALUE_ENTRY(GsBrkAmt, "dig", 2155)                                           \
   VALUE_ENTRY(GsSteer, "dig", 2156)                                            \
-  VALUE_ENTRY(GsGear, GSGEAR, 2157)
+  VALUE_ENTRY(GsGear, GSGEAR, 2157)                                            \
+  VALUE_ENTRY(TqFault, TQFAULTS, 2158)
 
-// Next value Id: 2158
+// Next value Id: 2159
 
 // Dead params
 /*
@@ -464,6 +473,7 @@
 #define DIRLIM "0=None, 1=SpeedThres, 2=SpeedBrake"
 #define ABOVEBELOW "0=BelowOF,1=BelowScale, 2=AboveOF, 3=AboveScale"
 #define DRIVEINHIBITMODES "0=Off,1=Plug detect"
+#define TQFAULTS "0=None, 1=Pot, 2=Missing, 3=Checksum, 4=Frozen"
 #define GSGEAR "0=P, 1=R, 2=N, 3=D"
 
 #define CAN_PERIOD_100MS 0

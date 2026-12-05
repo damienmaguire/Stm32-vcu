@@ -66,6 +66,15 @@ public:
   static float regenendRpm;
   static float ThrotRpmFilt;
   static bool noregenreq;
+  // Global torque stage hooks (see torque_stage.h). With the stage off,
+  // stageSpeed stays -1 and the throttle works exactly as before.
+  static float stageSpeed; // >= 0: the regen taper uses this slow speed
+  static float pedalPct;   // raw pedal % after the dead zone, this cycle
+  // Pot position minus the dead zone, read before the neutral and brake
+  // returns, so it still shows a held pedal while the brake is on. > 0 means
+  // the pedal is pressed. Unknown (no reading this cycle) counts as pressed.
+  static float pedalRawPct;
+  static bool potFault; // no usable pedal reading this cycle
 
 private:
   static int speedFiltered;

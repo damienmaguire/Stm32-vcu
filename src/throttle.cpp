@@ -51,6 +51,10 @@ float Throttle::idcmax;
 int Throttle::speedLimit;
 float Throttle::ThrotRpmFilt;
 bool Throttle::noregenreq = 0;
+float Throttle::stageSpeed = -1;
+float Throttle::pedalPct = 0;
+float Throttle::pedalRawPct = 100;
+bool Throttle::potFault = false;
 float UDCres;
 float IDCres;
 float UDCprevspnt = 0;
@@ -148,6 +152,10 @@ float Throttle::CalcThrottle(int potval, int potIdx, bool brkpedal) {
   int dir = Param::GetInt(Param::dir);
   float potnom = 0.0f; // normalize potval against the potmin and potmax values
 
+  // Pedal position for the drive-fault re-arm, before the brake return below
+  // (Ian S-A): with the brake on pedalPct is 0 even with the pedal held.
+  pedalRawPct = NormalizeThrottle(potval, potIdx) - throtdead;
+
   if (speed < 0) // make sure speed is not negative
   {
     speed *= -1;
@@ -161,6 +169,11 @@ float Throttle::CalcThrottle(int potval, int potIdx, bool brkpedal) {
   SpeedFiltered += ((float)speed - SpeedFiltered) / SPEED_FILTER_TICKS;
   int rawSpeed = speed;
   speed = (int)(SpeedFiltered + 0.5f);
+  // With the global torque stage on, the taper uses the stage's shared slow
+  // speed instead, so the throttle and the stage see the same speed. With
+  // the stage off (stageSpeed -1) nothing changes.
+  if (stageSpeed >= 0)
+    speed = (int)(stageSpeed + 0.5f);
 
   if (dir == 0) // neutral no torque command
   {
@@ -205,6 +218,8 @@ float Throttle::CalcThrottle(int potval, int potIdx, bool brkpedal) {
   } else {
     potnom = (potnom - throtdead) * (100.0f / (100.0f - throtdead));
   }
+
+  pedalPct = potnom; // raw pedal for the torque stage (lift-off detection)
 
   //!! pedal command intent coding
 

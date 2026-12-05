@@ -51,6 +51,9 @@ public:
   float GetInverterVoltage() { return dc_bus_voltage; }
   float GetMotorSpeed() { return mg2_speed; }
   int GetInverterState();
+  int GetFeedbackFault();
+  bool ChecksFeedback();
+  float GetTorqueScaleNm();
   void DeInit() {
     setTimerState(false);
   } // called when switching to another inverter, similar to a destructor

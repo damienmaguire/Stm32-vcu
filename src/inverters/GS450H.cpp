@@ -23,6 +23,7 @@
 #include "hwinit.h"
 #include "my_math.h"
 #include "temp_meas.h"
+#include "torque_stage.h"
 #include "utils.h"
 #include <libopencm3/cm3/nvic.h>
 #include <libopencm3/stm32/dma.h>
@@ -60,8 +61,25 @@ static volatile bool rx_complete_flag = false;
 // Timeout and error tracking
 static uint16_t rx_timeout = 0;
 static const uint16_t RX_TIMEOUT_MS = 20; // 20ms timeout for inverter response
+// GS450H with the link up: the MTH reply (100 bytes at 500 kbaud, about
+// 2 ms, starting about 80 us after REQ falls) is complete well before the
+// wait state. A reply still missing MTH_WAIT_MS later is a missed exchange
+// at once, so 3 missed exchanges in a row (the feedback fault) are seen in
+// about 3 frame periods instead of about 80 ms (Ian S-B). During link-up
+// (setup frames) the long RX_TIMEOUT_MS wait is kept.
+static const uint16_t MTH_WAIT_MS = 3;
 static uint16_t consecutive_failures = 0;
 static const uint16_t MAX_FAILURES = 10; // Enter safe mode after 10 failures
+
+// Feedback fault for the drive-fault check (GS450H drive type only).
+// Measured on the E39 logs LOG0009-LOG0017 (about 2.5 h): at most 1 missing
+// MTH frame in a row and at most 2 checksum failures in a row. A fault is
+// declared at 3 missing frames in a row, or 4 frames in a row not accepted
+// for any reason (checksum, the MthGateEn data-ready check, or missing).
+static const uint8_t FEEDBACK_MISSING_FRAMES = 3;
+static const uint8_t FEEDBACK_FAULT_FAILURES = 4;
+static uint8_t gs_missed_run = 0; // MTH frames missing in a row
+static uint8_t gs_bad_run = 0;    // MTH frames not accepted in a row
 
 // Double buffering for DMA to prevent data corruption
 static uint8_t rx_buffer_a[140];
@@ -738,7 +756,10 @@ static int16_t ShapeMg2Takeup(int16_t target, int16_t mg2Rpm) {
   takeup_last_ms = now;
   takeup_dt_ms = dt; // also used by the lift-off limit in Gs450hShapeTorque
 
-  if (step == 0 && zeroEase == 0 && zeroHold == 0) {
+  // The take-up shaper is also off while the global torque stage is on:
+  // the stage already shapes the request, and two shapers in a row would
+  // stretch a lift-off past the stage's 70 ms (Ian IR-5, item 6).
+  if ((step == 0 && zeroEase == 0 && zeroHold == 0) || TorqueStage::Enabled()) {
     // Shaper off: pass the request straight through.
     takeup_out_x100 = target * 100;
     takeup_rate_x100 = 0;
@@ -1049,16 +1070,23 @@ static void Gs450hShapeTorque(int16_t *final1, int16_t *final2, int16_t *slot1,
   gs_last_dsgn = dsgn;
   // With the take-up shaper on, the slew must not keep drive torque that
   // the shaper has already cut or lowered (pedal released, brake pressed).
-  if (TakeupShaperOn())
+  // With the global torque stage on, the same goes for both motors: the
+  // stage has already shaped every drive fall, so the wire follows a fall
+  // at once instead of walking it down at Gs1Slew / Gs2Slew. Rises and
+  // regen still go through the slew (Ian IR-5, items 4 and 5). This comes
+  // before prev1/prev2 are taken: LimitDrive only ever lowers drive.
+  if (TakeupShaperOn() || TorqueStage::Enabled())
     mg2_final = LimitDrive(mg2_final, mg2_shaped, dsgn);
+  if (TorqueStage::Enabled())
+    mg1_final = LimitDrive(mg1_final, cmd1, dsgn);
   int16_t prev1 = mg1_final;
   int16_t prev2 = mg2_final;
   mg1_final = GsStepToward(mg1_final, cmd1, step1);
   mg2_final = GsStepToward(mg2_final, cmd2, step2);
   // Safety, lift-off: when a motor's request is <= 0 in the drive direction
-  // (0 or regen) but drive torque is still on the wire, it falls each frame by the bigger of
-  // its slew step and the 70 ms exponential step for the measured frame
-  // time. From 300 ms after the lift it is 0. Below about 120 Nm (4 ms
+  // (0 or regen) but drive torque is still on the wire, it falls each frame by
+  // the bigger of its slew step and the 70 ms exponential step for the measured
+  // frame time. From 300 ms after the lift it is 0. Below about 120 Nm (4 ms
   // frames; about 70 Nm at 7 ms frames) the slew step is already the bigger
   // one, so small lift-offs are unchanged. A new press ends the lift, and
   // the rise is slewed as before.
@@ -1250,8 +1278,12 @@ void GS450HClass::Task1Ms() {
         if (Param::GetBool(Param::MthGateEn))
           accept = false;
       }
+      gs_missed_run = 0; // a frame came in, good or not
+      if (!accept && gs_bad_run < 255)
+        gs_bad_run++;
       if (accept) {
         consecutive_failures = 0;
+        gs_bad_run = 0;
         statusInv = 1;
         dc_bus_voltage =
             ((processing_rx_buffer[84] | processing_rx_buffer[85] << 8) / 2);
@@ -1268,11 +1300,19 @@ void GS450HClass::Task1Ms() {
     } else {
       // Handle timeout
       rx_timeout++;
-      if (rx_timeout > RX_TIMEOUT_MS) {
+      if (rx_timeout > (inv_status == 0 ? MTH_WAIT_MS : RX_TIMEOUT_MS)) {
         consecutive_failures++;
         statusInv = 0;
-        mg1_speed = 0;
-        mg2_speed = 0;
+        if (gs_missed_run < 255)
+          gs_missed_run++;
+        if (gs_bad_run < 255)
+          gs_bad_run++;
+        // One or two missed frames: keep the last good speed, so the throttle
+        // does not see a false 0 rpm. Zero it only once frames are missing.
+        if (gs_missed_run >= FEEDBACK_MISSING_FRAMES) {
+          mg1_speed = 0;
+          mg2_speed = 0;
+        }
         Param::SetInt(Param::cruisespeed, 0);
         Gs450hPackHtm();
         htm_state = 0; // Move on despite timeout
@@ -1595,6 +1635,25 @@ void GS450HClass::setTimerState(bool desiredTimerState) {
 }
 
 int GS450HClass::GetInverterState() { return statusInv; }
+
+// Debounced feedback fault (TqFaultCause numbers, see torque_stage.h).
+// Only the GS450H drive type has been measured, so only it reports faults.
+int GS450HClass::GetFeedbackFault() {
+  if (DriveType != GS450H)
+    return 0;
+  if (gs_missed_run >= FEEDBACK_MISSING_FRAMES)
+    return 2; // TQF_MISSING: frames missing
+  if (gs_bad_run >= FEEDBACK_FAULT_FAILURES)
+    return 3; // TQF_CHECKSUM: frames failing (checksum, data-ready, or mixed)
+  return 0;
+}
+
+bool GS450HClass::ChecksFeedback() { return DriveType == GS450H; }
+
+// MG2 Nm at 100 %: SetTorque sends 3500 counts at 100 %, 8 counts per Nm.
+float GS450HClass::GetTorqueScaleNm() {
+  return DriveType == GS450H ? 437.5f : 0;
+}
 //////////////////////////////////////////////////////////////
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////

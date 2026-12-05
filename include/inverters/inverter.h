@@ -37,6 +37,15 @@ public:
   // Whether this inverter honours the reversemotor parameter (flips rotation).
   // Default false; inverters that implement the flip override this to true.
   virtual bool SupportsReverseMotor() { return false; }
+  // Drive-fault check and torque stage support (see torque_stage.h).
+  // GetFeedbackFault: debounced feedback fault, a TqFaultCause (0 = healthy).
+  // ChecksFeedback: true if this inverter checks its feedback frames, so a
+  // stuck speed can be treated as stale data. GetTorqueScaleNm: motor Nm at
+  // 100 % torque (0 = unknown, which keeps the anti-jerk damper off).
+  // The defaults keep every other inverter exactly as before.
+  virtual int GetFeedbackFault() { return 0; }
+  virtual bool ChecksFeedback() { return false; }
+  virtual float GetTorqueScaleNm() { return 0; }
   virtual void DeInit() {
   } // called when switching to another inverter, similar to a destructor
   virtual void SetCanInterface(CanHardware *c) { can = c; }
