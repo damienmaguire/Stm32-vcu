@@ -38,6 +38,10 @@ inline float changeFloat(float x, float in_min, float in_max, float out_min,
   return (x - in_min) * (out_max - out_min) / (in_max - in_min) + out_min;
 }
 
+// True while a throttle fault (or Neutral/Park) forces torque to 0. The
+// GS450H class then cuts torque on its next frame, with no slew.
+extern bool ForceCut;
+
 float GetUserThrottleCommand(CanHardware *);
 float ProcessThrottle(int);
 float ProcessUdc(int);

@@ -39,6 +39,10 @@ int32_t NetWh = 0;
 
 bool Timer1Run = false;
 
+// Set while the throttle code forces torque to 0 because of a fault, so the
+// inverter class can cut torque on its next frame instead of slewing it down.
+bool ForceCut = false;
+
 void PostErrorIfRunning(ERROR_MESSAGE_NUM err) {
   if (Param::GetInt(Param::opmode) == MOD_RUN) {
     ErrorMessage::Post(err);
@@ -89,6 +93,8 @@ float GetUserThrottleCommand() {
   int potmode = Param::GetInt(Param::potmode);
   int direction = Param::GetInt(Param::dir);
 
+  ForceCut = false; // set again below on every fault return
+
   int pot1val = AnaIn::throttle1.Get();
   int pot2val = AnaIn::throttle2.Get();
   Param::SetInt(Param::pot, pot1val);
@@ -104,6 +110,7 @@ float GetUserThrottleCommand() {
       // DigIo::err_out.Set();
       utils::PostErrorIfRunning(ERR_THROTTLE1);
       Param::SetInt(Param::potnom, 0);
+      ForceCut = true;
       return 0.0;
     }
 
@@ -146,24 +153,28 @@ float GetUserThrottleCommand() {
     } else            // !inRange1 && !inRange2
     {
       utils::PostErrorIfRunning(ERR_THROTTLE12);
-
+      ForceCut = true;
       return 0.0;
     }
   } else // (yet) unknown throttle mode
   {
     utils::PostErrorIfRunning(ERR_THROTTLEMODE);
-
+    ForceCut = true;
     return 0.0;
   }
 
   // don't return a throttle value if we are in neutral
   // TODO: the direction for FORWARD/NEUTRAL/REVERSE needs an enum in
   // param_prj.h as well
-  if (direction == 0)
+  if (direction == 0) {
+    ForceCut = true;
     return 0.0;
+  }
 
-  if (direction == 2) // No throttle val if in PARK also.
+  if (direction == 2) { // No throttle val if in PARK also.
+    ForceCut = true;
     return 0.0;
+  }
 
   /// cluch pedal, request no regen (Switch_NoRegen/NOREGEN)... probably safest
   /// part to add this code
