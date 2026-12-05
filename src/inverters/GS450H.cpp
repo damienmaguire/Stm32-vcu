@@ -922,9 +922,11 @@ static int16_t LimitDrive(int16_t now, int16_t shaped, int dsgn) {
   return now;
 }
 
-// Lift-off rule (Damien): with the pedal off, drive torque must fall at least
-// as fast as an exponential with a 70 ms time constant from the level at the
-// lift, never rise, and be exactly 0 by 300 ms after the lift.
+// Lift-off rule (Damien): once the request is 0 or regen (pedal lifted, or
+// backed off into the regen zone) while drive torque is still on the wire,
+// that drive torque must fall at least as fast as an exponential with a
+// 70 ms time constant from the level at the lift, never rise, and be exactly
+// 0 by 300 ms after the lift.
 #define GS_LIFT_TAU_MS 70
 #define GS_LIFT_MAX_MS 300
 // Brake: cut at once on a press, but only let drive torque back once the
@@ -932,7 +934,7 @@ static int16_t LimitDrive(int16_t now, int16_t shaped, int dsgn) {
 // so a one-frame glitch on the brake input cannot kick the driveline.
 #define GS_BRAKE_CLEAR_FRAMES 3
 static int gs_last_dsgn = 0;    // drive direction on the previous frame
-static bool gs_lift_on = false; // a pedal-off fall of drive torque is running
+static bool gs_lift_on = false; // a lift-off fall of drive torque is running
 static uint16_t gs_lift_ms = 0; // time since that fall started
 static uint8_t gs_brake_clear = GS_BRAKE_CLEAR_FRAMES + 1; // clear frames
 
@@ -1053,8 +1055,8 @@ static void Gs450hShapeTorque(int16_t *final1, int16_t *final2, int16_t *slot1,
   int16_t prev2 = mg2_final;
   mg1_final = GsStepToward(mg1_final, cmd1, step1);
   mg2_final = GsStepToward(mg2_final, cmd2, step2);
-  // Safety, lift-off: when a motor's request is 0 or regen (pedal off) but
-  // drive torque is still on the wire, it falls each frame by the bigger of
+  // Safety, lift-off: when a motor's request is <= 0 in the drive direction
+  // (0 or regen) but drive torque is still on the wire, it falls each frame by the bigger of
   // its slew step and the 70 ms exponential step for the measured frame
   // time. From 300 ms after the lift it is 0. Below about 120 Nm (4 ms
   // frames; about 70 Nm at 7 ms frames) the slew step is already the bigger
@@ -1063,13 +1065,15 @@ static void Gs450hShapeTorque(int16_t *final1, int16_t *final2, int16_t *slot1,
   bool lift1 = PedalReleased(cmd1, dsgn) && IsDriveVal(mg1_final, dsgn);
   bool lift2 = PedalReleased(cmd2, dsgn) && IsDriveVal(mg2_final, dsgn);
   if (lift1 || lift2) {
+    // Time since the lift, counting this frame's time too, so the 300 ms
+    // backstop runs from the lift itself. At least 1 ms per frame, so the
+    // backstop still runs out even if the millisecond counter were to stop.
+    uint16_t liftDt = (takeup_dt_ms > 0) ? takeup_dt_ms : 1;
     if (!gs_lift_on) {
       gs_lift_on = true;
-      gs_lift_ms = 0;
+      gs_lift_ms = liftDt;
     } else if (gs_lift_ms < GS_LIFT_MAX_MS) {
-      // Count at least 1 ms per frame, so the backstop still runs out
-      // even if the millisecond counter were to stop.
-      gs_lift_ms += (takeup_dt_ms > 0) ? takeup_dt_ms : 1;
+      gs_lift_ms += liftDt;
     }
     if (lift1)
       mg1_final = (gs_lift_ms >= GS_LIFT_MAX_MS)

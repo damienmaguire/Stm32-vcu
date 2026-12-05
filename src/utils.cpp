@@ -93,7 +93,9 @@ float GetUserThrottleCommand() {
   int potmode = Param::GetInt(Param::potmode);
   int direction = Param::GetInt(Param::dir);
 
-  ForceCut = false; // set again below on every fault return
+  // ForceCut is written exactly once on every return path below (true on a
+  // fault, false on a normal reading), so it never reads false for a moment
+  // while a fault is still there.
 
   int pot1val = AnaIn::throttle1.Get();
   int pot2val = AnaIn::throttle2.Get();
@@ -189,12 +191,16 @@ float GetUserThrottleCommand() {
   */
 
   // calculate the throttle depending on the channel we've decided to use
-  if (useChannel == 0)
+  if (useChannel == 0) {
+    ForceCut = false; // normal reading (dual pot limp mode included)
     return Throttle::CalcThrottle(pot1val, 0, brake);
-  else if (useChannel == 1)
+  } else if (useChannel == 1) {
+    ForceCut = false;
     return Throttle::CalcThrottle(pot2val, 1, brake);
-  else
+  } else {
+    ForceCut = true;
     return 0.0;
+  }
 }
 
 void SelectDirection(Vehicle *vehicle, Shifter *shifter) {
