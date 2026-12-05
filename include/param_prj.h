@@ -34,7 +34,16 @@
 #define VALUE_ENTRY_HW(name, unit, id, minHWVer) VALUE_ENTRY(name, unit, id)
 #endif
 
-// Next param id (increase when adding new parameter!): 165
+// Next param id (increase when adding new parameter!): 170
+// GsTakeup, GsTakeupAcc, GsTakeupBand, GsZeroEase and GsZeroHold shape the
+// GS450H MG2 request when it leaves zero or changes sign (take-up shaper).
+// v4: GsZeroEase is the fraction of the remaining gap closed each frame,
+// in 1/1000 (110 = 11 % per 7 ms, OEM tau about 60 ms). It is used for the
+// regen ease toward zero inside GsTakeupBand and for the final smoother.
+// Drive torque (positive in Drive, negative in Reverse, from Param::dir)
+// is always cut to zero at once when the pedal is released or the brake
+// is pressed. GsZeroEase default 0
+// and GsTakeup default 0: with GsZeroHold 0 the shaper is off (stock).
 /*              category     name         unit       min     max     default id
  * [minHWVer]
  */
@@ -94,6 +103,11 @@
   PARAM_ENTRY(CAT_THROTTLE, throtrpmfilt, "rpm/10ms", 0.1, 200, 15, 131)       \
   PARAM_ENTRY(CAT_LEXUS, Gear, LOWHIGH, 0, 3, 0, 27)                           \
   PARAM_ENTRY(CAT_LEXUS, OilPump, "%", 0, 100, 50, 28)                         \
+  PARAM_ENTRY(CAT_LEXUS, GsTakeup, "dig/frame", 0, 100, 0, 165)                 \
+  PARAM_ENTRY(CAT_LEXUS, GsTakeupAcc, "dig/frame2", 0, 10, 1, 166)              \
+  PARAM_ENTRY(CAT_LEXUS, GsTakeupBand, "dig", 0, 3500, 320, 167)                \
+  PARAM_ENTRY(CAT_LEXUS, GsZeroEase, "/1000", 0, 1000, 0, 168)               \
+  PARAM_ENTRY(CAT_LEXUS, GsZeroHold, "ms", 0, 2000, 0, 169)                   \
   PARAM_ENTRY(CAT_CRUISE, cruisestep, "rpm", 1, 1000, 200, 29)                 \
   PARAM_ENTRY(CAT_CRUISE, cruiseramp, "rpm/100ms", 1, 1000, 20, 30)            \
   PARAM_ENTRY(CAT_CRUISE, regenlevel, "", 0, 3, 2, 31)                         \

@@ -382,7 +382,305 @@ float GS450HClass::GetMotorTemperature() {
   return float(tmpm);
 }
 
-// 100 ms code
+// GS450H take-up shaper. Softens the MG2 request when it leaves zero, so the
+// first step on the wire is small like the OEM Lexus, instead of the 35 count
+// (4.4 Nm) step ZV sends today. All values are HTM request counts (8 = 1 Nm),
+// and one "frame" means 7 ms, the normal GS450H HTM period.
+//
+// v4 (Ian's OEM findings, and Damien's safety rule):
+// - Safety: if the pedal is released or the brake is pressed, drive torque
+//   is cut to zero on this frame, in Drive and in Reverse. No ease, no
+//   smoother and no hold may keep it. The VCU multiplies the request by
+//   Param::dir before SetTorque(), so in Reverse the drive request is
+//   negative and regen (if any) is positive. The zero hold afterwards only
+//   delays the next torque (regen or a new press), never this cut.
+// - Inside GsTakeupBand, regen heading for zero, and the regen side of a
+//   reversal, ease toward zero exponentially like the OEM demand lag: each
+//   frame closes GsZeroEase/1000 of the remaining gap. 110 = 11 % per 7 ms
+//   frame, about the OEM 128/1000 per 8.19 ms (tau 60 ms).
+// - A final exponential smoother with the same fraction rounds off the small
+//   steps of the regen fade. It never smooths a fall of drive torque and
+//   never lets drive output sit beyond a lower driver target.
+//
+//   GsTakeup, GsZeroEase and GsZeroHold all 0 switches the whole shaper off,
+//   smoother included (old Vehicle_Testing behaviour).
+//   GsTakeupAcc  = how much the allowed rise grows each frame while the output
+//                  is below GsTakeupBand. The allowed rise starts at 0, so the
+//                  output leaves zero gently, then speeds up.
+//   GsTakeup     = the most the output may rise per frame. Above GsTakeupBand
+//                  the allowed rise stays at this value.
+//   GsZeroEase   = v4: fraction of the remaining gap closed each frame, in
+//                  1/1000 (110 = 11 %). 0 = no easing and no smoother.
+//                  (v3 used this as a fixed counts/frame rate.)
+//   GsZeroHold   = after the output reaches zero, stay at zero this long (ms)
+//                  even if the request has already gone the other way. This
+//                  is what stops a 5 Hz re-arm. Trial default 250 ms, about
+//                  the OEM 0.25 s zero hold, not a measured limiter value.
+//                  v5: after a drive-torque cut (lift-off or brake) the hold is
+//                  only armed when MG2 is below 400 rpm. Above that the cut is
+//                  the same, but the request may restart as soon as the target
+//                  is drive again. Holds after regen reaches zero are unchanged.
+static int32_t takeup_out_x100 = 0;  // shaped MG2 request, counts x100
+static int32_t takeup_rate_x100 = 0; // allowed rise per frame, counts x100
+static int16_t takeup_hold_ms = 0;   // time left of the zero hold
+#define GS_HOLD_LASH_RPM 400         // MG2 rpm below which a drive cut arms the zero hold
+static bool takeup_commit = false;   // regen easing to zero; do not re-arm yet
+static int32_t smooth_x100 = 0;      // final smoother state, counts x100
+static uint16_t takeup_ms = 0;       // millisecond counter, from Task1Ms()
+static uint16_t takeup_last_ms = 0;  // counter value at the previous HTM frame
+
+// Move value a fraction (frac/1000 per 7 ms) of the way toward goal.
+// If the step rounds to nothing, go straight to the goal, so the ease always
+// reaches exactly zero and the zero hold can start.
+static int32_t ExpToward(int32_t value, int32_t goal, int frac, uint16_t dt) {
+  int64_t gap = (int64_t)goal - value;
+  int64_t delta = gap * frac * dt / 7000;
+  if (delta == 0 && gap != 0 && dt > 0)
+    return goal;
+  value += (int32_t)delta;
+  if (ABS(goal - value) <= 200) // within 2 counts
+    value = goal;
+  return value;
+}
+
+// DriveSign: same sign the VCU applies to the request (Param::dir).
+//  +1 Drive, -1 Reverse, 0 Neutral or Park (no selected drive direction).
+static int DriveSign() {
+  int dir = Param::GetInt(Param::dir);
+  if (dir < 0)
+    return -1;
+  if (dir == 1)
+    return 1;
+  return 0;
+}
+
+static bool IsDriveVal(int32_t val, int dsgn) {
+  if (dsgn < 0)
+    return val < 0;
+  if (dsgn > 0)
+    return val > 0;
+  return val != 0; // no gear: any leftover is treated as drive
+}
+
+static bool PedalReleased(int16_t target, int dsgn) {
+  if (dsgn < 0)
+    return target >= 0; // Reverse: 0 or positive (regen) means the pedal is up
+  if (dsgn > 0)
+    return target <= 0;
+  return target == 0;
+}
+
+// Final smoother. Rounds off regen steps. Drive torque is never held
+// beyond the shaped value, and never beyond a lower driver target.
+static int16_t SmoothMg2(int16_t shaped, int16_t target, bool brake, int frac,
+                         uint16_t dt, int dsgn) {
+  if (frac <= 0) {
+    smooth_x100 = (int32_t)shaped * 100;
+    return shaped;
+  }
+  // Only regen and zero are smoothed. Drive torque passes straight through,
+  // so the growing take-up ramp is unchanged.
+  if (IsDriveVal(shaped, dsgn) || IsDriveVal(smooth_x100, dsgn)) {
+    smooth_x100 = (int32_t)shaped * 100;
+  } else {
+    smooth_x100 = ExpToward(smooth_x100, (int32_t)shaped * 100, frac, dt);
+  }
+
+  // Safety: no drive torque once the driver has let go or is braking.
+  if ((PedalReleased(target, dsgn) || brake) && IsDriveVal(smooth_x100, dsgn))
+    smooth_x100 = 0;
+  // A falling drive request is followed straight away.
+  if (IsDriveVal(smooth_x100, dsgn)) {
+    if (dsgn < 0) {
+      if (shaped <= 0 && smooth_x100 < (int32_t)shaped * 100)
+        smooth_x100 = (int32_t)shaped * 100;
+      if (target < 0 && smooth_x100 < (int32_t)target * 100)
+        smooth_x100 = (int32_t)target * 100;
+    } else {
+      if (shaped >= 0 && smooth_x100 > (int32_t)shaped * 100)
+        smooth_x100 = (int32_t)shaped * 100;
+      if (target > 0 && smooth_x100 > (int32_t)target * 100)
+        smooth_x100 = (int32_t)target * 100;
+    }
+  }
+
+  return (int16_t)(smooth_x100 / 100);
+}
+
+static int16_t ShapeMg2Takeup(int16_t target, int16_t mg2Rpm) {
+  int step = Param::GetInt(Param::GsTakeup);
+  int zeroEase = Param::GetInt(Param::GsZeroEase);
+  int zeroHold = Param::GetInt(Param::GsZeroHold);
+  bool brake = Param::GetBool(Param::din_brake);
+  int dsgn = DriveSign();
+  uint16_t now = takeup_ms;
+  uint16_t dt = (uint16_t)(now - takeup_last_ms);
+  takeup_last_ms = now;
+
+  if (step == 0 && zeroEase == 0 && zeroHold == 0) {
+    // Shaper off: pass the request straight through.
+    takeup_out_x100 = target * 100;
+    takeup_rate_x100 = 0;
+    takeup_hold_ms = 0;
+    takeup_commit = false;
+    smooth_x100 = (int32_t)target * 100;
+    return target;
+  }
+
+  int accel_x100 = (int)(Param::GetFloat(Param::GsTakeupAcc) * 100.0f);
+  int band = Param::GetInt(Param::GsTakeupBand);
+
+  // Scale the per-frame amounts by the time since the last frame. A long gap
+  // (idle frames every 27 ms) is limited to two frames so it cannot jump.
+  if (dt > 14)
+    dt = 14;
+  int32_t scale = dt * 100 / 7; // 100 = one 7 ms frame
+
+  int32_t shaped_x100;
+  bool done = false;
+
+  // 0. Safety (Damien): drive torque (positive in Drive, negative in Reverse)
+  //    is cut to zero this frame when the pedal is released or the brake is
+  //    pressed. Neutral and Park cut any leftover of either sign.
+  if ((PedalReleased(target, dsgn) || brake) &&
+      IsDriveVal(takeup_out_x100, dsgn)) {
+    takeup_out_x100 = 0;
+    takeup_rate_x100 = 0;
+    takeup_commit = false;
+    // The zero hold only exists to stop the gear lash rocking near standstill.
+    // At speed it is not needed, and after a one-frame dip of the request (the
+    // 5 Hz speed ring in the regen taper) it turned a 50 ms blip into a 250 ms
+    // torque hole and a fresh take-up. So arm it only below GS_HOLD_LASH_RPM.
+    // It only delays the next torque, never this cut.
+    takeup_hold_ms = (ABS(mg2Rpm) < GS_HOLD_LASH_RPM) ? zeroHold : 0;
+    shaped_x100 = 0;
+    done = true;
+  }
+
+  // 1. Zero hold. Stay at zero even if the request has already changed sign,
+  //    so a 5 Hz flip cannot start a new take-up until the hold has finished.
+  if (!done && takeup_hold_ms > 0) {
+    takeup_hold_ms -= dt;
+    if (takeup_hold_ms > 0) {
+      takeup_out_x100 = 0;
+      takeup_rate_x100 = 0;
+      shaped_x100 = 0;
+      done = true;
+    } else {
+      takeup_hold_ms = 0;
+      takeup_commit = false;
+    }
+  }
+
+  if (!done) {
+    int32_t out = takeup_out_x100 / 100; // truncates toward zero
+    int32_t band100 = (int32_t)band * 100;
+    int32_t out_x100 = takeup_out_x100;
+    int32_t tgt_x100 = (int32_t)target * 100;
+    bool towardZeroSameSide =
+        (out_x100 > 0 && tgt_x100 >= 0 && tgt_x100 < out_x100) ||
+        (out_x100 < 0 && tgt_x100 <= 0 && tgt_x100 > out_x100);
+    bool opposite = (out_x100 > 0 && tgt_x100 < 0) || (out_x100 < 0 && tgt_x100 > 0);
+
+    // 2. Outside the band. Drive output heading down: follow the request
+    //    straight away (the safety cut above already dealt with a released
+    //    pedal or the brake). Regen heading for zero or reversing: drop to
+    //    the band edge, then ease inside the band.
+    if (ABS(out) > band && (towardZeroSameSide || opposite)) {
+      takeup_rate_x100 = 0;
+      if (IsDriveVal(out_x100, dsgn) || (!opposite && target != 0)) {
+        out_x100 = tgt_x100;
+        takeup_out_x100 = out_x100;
+        takeup_commit = false;
+        shaped_x100 = out_x100;
+        done = true;
+      } else {
+        out_x100 = (out_x100 > 0) ? band100 : -band100;
+        takeup_out_x100 = out_x100;
+        out = takeup_out_x100 / 100;
+        // Fall through to the in-band ease below.
+      }
+    }
+
+    // 3. In-band. Drive output heading down to a still-drive request:
+    //    follow it straight away. Regen heading for zero, or the regen side
+    //    of a reversal: exponential ease toward zero.
+    if (!done &&
+        ((takeup_commit && out_x100 != 0) ||
+         ((towardZeroSameSide || opposite) && ABS(out) <= band))) {
+      if (IsDriveVal(out_x100, dsgn) && !opposite) {
+        out_x100 = tgt_x100;
+        takeup_commit = false;
+      } else if (zeroEase > 0) {
+        if (target == 0 || opposite)
+          takeup_commit = true;
+        int32_t goal = 0;
+        // Regen reduced but not to zero: ease to the request.
+        if (!takeup_commit && !IsDriveVal(tgt_x100, dsgn) && target != 0)
+          goal = tgt_x100;
+        out_x100 = ExpToward(out_x100, goal, zeroEase, dt);
+      } else {
+        out_x100 = (opposite || takeup_commit) ? 0 : tgt_x100;
+      }
+      takeup_rate_x100 = 0;
+      takeup_out_x100 = out_x100;
+      if (out_x100 == 0 && (target == 0 || opposite || takeup_commit)) {
+        takeup_hold_ms = zeroHold;
+        if (zeroHold <= 0)
+          takeup_commit = false;
+      }
+      shaped_x100 = out_x100;
+      done = true;
+    }
+
+    // 4. Moving away from zero: limited rise (grows up to GsTakeup).
+    if (!done) {
+      if (step == 0) {
+        // Take-up limiting off (only the easing / hold is on): follow.
+        out_x100 = tgt_x100;
+      } else if (accel_x100 == 0) {
+        // No soft start: use the plain GsTakeup rise limit from the first frame.
+        takeup_rate_x100 = step * 100;
+        int32_t inc = takeup_rate_x100 * scale / 100;
+        if (tgt_x100 > out_x100)
+          out_x100 = MIN(tgt_x100, out_x100 + inc);
+        else if (tgt_x100 < out_x100)
+          out_x100 = MAX(tgt_x100, out_x100 - inc);
+      } else {
+        if (ABS(out) < band)
+          takeup_rate_x100 += accel_x100 * scale / 100;
+        else
+          takeup_rate_x100 = step * 100;
+        if (takeup_rate_x100 > step * 100)
+          takeup_rate_x100 = step * 100;
+
+        int32_t inc = takeup_rate_x100 * scale / 100;
+        if (tgt_x100 > out_x100)
+          out_x100 = MIN(tgt_x100, out_x100 + inc);
+        else if (tgt_x100 < out_x100)
+          out_x100 = MAX(tgt_x100, out_x100 - inc);
+      }
+
+      // Safety: outside the band, never hold more than the unshaped request
+      // in the same direction.
+      if (ABS(out_x100 / 100) > band) {
+        if (tgt_x100 >= 0 && out_x100 > tgt_x100)
+          out_x100 = tgt_x100;
+        else if (tgt_x100 <= 0 && out_x100 < tgt_x100)
+          out_x100 = tgt_x100;
+      }
+
+      if (out_x100 == 0)
+        takeup_rate_x100 = 0;
+      takeup_out_x100 = out_x100;
+      shaped_x100 = out_x100;
+    }
+  }
+
+  return SmoothMg2((int16_t)(shaped_x100 / 100), target, brake, zeroEase, dt,
+                   dsgn);
+}
+
 void GS450HClass::Task100Ms() {
   if (DriveType == GS450H) {
     GS450Houtput();
@@ -589,6 +887,8 @@ void GS450HClass::Task1Ms() {
   if (DriveType == GS450H && startup_shutdown_hold_ms > 0)
     startup_shutdown_hold_ms--;
 
+  takeup_ms++; // millisecond counter for the take-up shaper
+
   switch (htm_state) {
   case 0:
     // Start DMA read using double buffer - DMA writes to active_rx_buffer, we
@@ -691,7 +991,7 @@ void GS450HClass::Task1Ms() {
       }
     }
     break;
-  case 4:
+  case 4: {
     // -3500 (reverse) to 3500 (forward)
 
     // speed feedback
@@ -709,9 +1009,11 @@ void GS450HClass::Task1Ms() {
     htm_data[11] = htm_data[5];
     htm_data[12] = htm_data[6];
 
-    // mg2
-    htm_data[26] = (mg2_torque) & 0xFF; // positive is forward
-    htm_data[27] = ((mg2_torque) >> 8) & 0xFF;
+    // mg2. The take-up shaper softens the request when leaving zero.
+    // Both copies (26-27 and 32-33) get the same shaped value.
+    int16_t mg2_shaped = ShapeMg2Takeup(mg2_torque, mg2_speed);
+    htm_data[26] = (mg2_shaped) & 0xFF; // positive is forward
+    htm_data[27] = ((mg2_shaped) >> 8) & 0xFF;
     htm_data[32] = htm_data[26];
     htm_data[33] = htm_data[27];
 
@@ -748,6 +1050,7 @@ void GS450HClass::Task1Ms() {
 
     htm_state = 0;
     break;
+  }
 
   /***** Demo code for Gen3 Prius/Auris direct communications! */
   case 5:
