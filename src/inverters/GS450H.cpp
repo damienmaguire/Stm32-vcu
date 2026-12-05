@@ -1000,6 +1000,21 @@ static void Gs450hShapeTorque(int16_t *final1, int16_t *final2, int16_t *slot1,
     mg2_final = LimitDrive(mg2_final, mg2_shaped, DriveSign());
   mg1_final = GsStepToward(mg1_final, cmd1, step1);
   mg2_final = GsStepToward(mg2_final, cmd2, step2);
+  // Safety, with every setting (take-up shaper on or off): when the brake is
+  // pressed, no drive torque goes out on this frame. Without this, Gs1Slew /
+  // Gs2Slew would walk drive torque down a step per frame (54 counts =
+  // 6.75 Nm for MG2), so after a brake press with the pedal still down a
+  // high drive request stayed on the wire for over 0.1 s. Regen still
+  // builds up at the normal slew rate from zero, and a normal lift-off
+  // (no brake) still falls at the Gs2Slew rate, like the OEM.
+  // Faults, shifts, Neutral and Park are already cut at once by forceOff.
+  if (Param::GetBool(Param::din_brake)) {
+    int dsgn = DriveSign();
+    if (IsDriveVal(mg1_final, dsgn))
+      mg1_final = 0;
+    if (IsDriveVal(mg2_final, dsgn))
+      mg2_final = 0;
+  }
   *final1 = mg1_final;
   *final2 = mg2_final;
 }
