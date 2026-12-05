@@ -98,6 +98,7 @@
 #include "terminal.h"
 #include "terminalcommands.h"
 #include "throttle.h"
+#include "torque_stage.h"
 #include "utils.h"
 #include "vag_sbox.h"
 #include "vehicles/BMW_E31.h"
@@ -636,6 +637,19 @@ static void Ms10Task(void) {
   selectedChargeInt->Task10Ms();
   selectedBMS->Task10Ms();
 
+  // Take a brake press on this tick: the full input read (GetDigInputs) is
+  // later in this task, so without this the throttle and the torque stage
+  // would see the press 10 ms late (Fred I5). This only ever sets the brake;
+  // a release is still taken by GetDigInputs.
+  if (DigIo::brake_in.Get() || (Param::GetInt(Param::canio) & CAN_IO_BRAKE))
+    Param::SetInt(Param::din_brake, 1);
+
+  bool regenFlip = false; // regen turned round to stop a roll-back
+  // Global torque stage: update its slow speed every cycle. While the stage is
+  // on, the throttle's regen taper uses it; off, the throttle is unchanged.
+  SharedSpeed::Update(previousSpeed);
+  Throttle::stageSpeed = TorqueStage::Enabled() ? SharedSpeed::Get() : -1;
+
   if (Param::GetInt(Param::opmode) == MOD_RUN) //!!!THROTTLE CODE HERE//
   {
     torquePercent = utils::ProcessThrottle(
@@ -658,19 +672,52 @@ static void Ms10Task(void) {
       // forward.
       if (rollingDirection != requestedDirection) {
         torquePercent = -torquePercent;
+        regenFlip = true;
       }
     }
 
     torquePercent *= requestedDirection; // torque requests invert when reverse
                                          // direction is selected
 
+    // Drive faults, checked before the torque stage so they work with the
+    // stage on or off: no usable pedal, or inverter feedback missing, failing
+    // or frozen. Torque goes to 0 at once (drive and regen) and stays 0 until
+    // the cause has cleared for 200 ms and the pedal has been released. The
+    // release is judged on the pot itself, not the brake-zeroed pedalPct, so
+    // holding the brake with the pedal down cannot re-arm it (Ian S-A).
+    int driveFault = DriveFault::Update(
+        Throttle::potFault, selectedInverter->GetFeedbackFault(),
+        selectedInverter->ChecksFeedback(), previousSpeed,
+        !(Throttle::pedalRawPct > 0));
+    if (driveFault != TQF_NONE) {
+      torquePercent = 0;
+      // Cut at the wire on the next frame too, both signs and with every
+      // setting (stage on or off): no slew of drive or regen (Ian S-C).
+      utils::ForceCut = true;
+      if (driveFault != TQF_POT) // the pot faults post their own errors
+        ErrorMessage::Post(ERR_INVFEEDBACK);
+    }
+
+    // Speed in the torque frame: + speed is the way + torque pushes.
+    float stageSpeed =
+        Param::GetInt(Param::reversemotor) ? -previousSpeed : previousSpeed;
+    torquePercent = TorqueStage::Run(
+        {torquePercent, requestedDirection, Throttle::pedalPct,
+         Param::GetBool(Param::din_brake), driveFault != TQF_NONE, regenFlip,
+         stageSpeed, selectedInverter->GetTorqueScaleNm()});
+
     selectedInverter->Task10Ms();
   } else {
     torquePercent = 0;
-    utils::ForceCut = true; // not in RUN: no torque, cut at once
+    utils::ForceCut = true;   // not in RUN: no torque, cut at once
     utils::displayThrottle(); // just displays pot and pot2 when not in run mode
                               // to allow throttle cal
+    // Not in RUN: clear the drive faults and tell the torque stage (zero
+    // torque, then the TqHold zero hold when RUN starts again).
+    DriveFault::Reset();
+    TorqueStage::Run({0, requestedDirection, 0, false, true, false, 0, 0});
   }
+  Param::SetInt(Param::TqFault, DriveFault::Cause());
 
   selectedInverter->SetTorque(torquePercent);
 
@@ -1399,6 +1446,27 @@ void Param::Change(Param::PARAM_NUM paramNum) {
   Throttle::throttleRamp = Param::GetFloat(Param::throtramp);
   Throttle::throtmaxRev = Param::GetFloat(throtmaxRev);
   Throttle::regenBrake = Param::GetFloat(Param::regenBrake);
+
+  // Global torque stage params: only at start-up and when one of them
+  // changes. Changing one while driving keeps the torque that is running.
+  if (paramNum == Param::PARAM_LAST ||
+      (paramNum >= Param::TqJerk && paramNum <= Param::TqDampHz)) {
+    TqStageParams tq = {Param::GetFloat(Param::TqJerk), // %/s^2
+                        Param::GetFloat(Param::TqRate), // %/s
+                        Param::GetFloat(Param::TqEase), // ms
+                        Param::GetFloat(Param::TqLift), // ms
+                        Param::GetFloat(Param::TqHold), // ms
+                        Param::GetFloat(Param::TqDamp) /
+                            1000.0f,                       // Nm/krpm -> Nm/rpm
+                        Param::GetFloat(Param::TqDampHz)}; // Hz
+    // Param::Change can run outside the 10 ms task, so update the stage with
+    // interrupts masked: Ms10Task never sees half old, half new values
+    // (Ian N-A). It is a few microseconds of float maths.
+    uint32_t primask;
+    __asm__ volatile("mrs %0, primask\n\tcpsid i" : "=r"(primask)::"memory");
+    TorqueStage::SetParams(tq);
+    __asm__ volatile("msr primask, %0" : : "r"(primask) : "memory");
+  }
 
   targetCharger = static_cast<ChargeModes>(
       Param::GetInt(Param::chargemodes)); // get charger setting from menu

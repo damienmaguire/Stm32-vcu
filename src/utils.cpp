@@ -93,6 +93,11 @@ float GetUserThrottleCommand() {
   int potmode = Param::GetInt(Param::potmode);
   int direction = Param::GetInt(Param::dir);
 
+  // For the drive-fault check and the torque stage: no pedal and no pot
+  // fault until this cycle's reading says otherwise.
+  Throttle::pedalPct = 0;
+  Throttle::pedalRawPct = 100; // no reading yet: counts as pedal pressed
+  Throttle::potFault = false;
   // ForceCut is written exactly once on every return path below (true on a
   // fault, false on a normal reading), so it never reads false for a moment
   // while a fault is still there.
@@ -112,6 +117,7 @@ float GetUserThrottleCommand() {
       // DigIo::err_out.Set();
       utils::PostErrorIfRunning(ERR_THROTTLE1);
       Param::SetInt(Param::potnom, 0);
+      Throttle::potFault = true; // no usable pedal: drive and regen cut
       ForceCut = true;
       return 0.0;
     }
@@ -155,12 +161,14 @@ float GetUserThrottleCommand() {
     } else            // !inRange1 && !inRange2
     {
       utils::PostErrorIfRunning(ERR_THROTTLE12);
+      Throttle::potFault = true; // no usable pedal: drive and regen cut
       ForceCut = true;
       return 0.0;
     }
   } else // (yet) unknown throttle mode
   {
     utils::PostErrorIfRunning(ERR_THROTTLEMODE);
+    Throttle::potFault = true; // no usable pedal: drive and regen cut
     ForceCut = true;
     return 0.0;
   }
