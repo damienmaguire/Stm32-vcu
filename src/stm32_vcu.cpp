@@ -667,6 +667,7 @@ static void Ms10Task(void) {
     selectedInverter->Task10Ms();
   } else {
     torquePercent = 0;
+    utils::ForceCut = true; // not in RUN: no torque, cut at once
     utils::displayThrottle(); // just displays pot and pot2 when not in run mode
                               // to allow throttle cal
   }

@@ -647,6 +647,7 @@ static bool takeup_commit = false;  // regen easing to zero; do not re-arm yet
 static int32_t smooth_x100 = 0;     // final smoother state, counts x100
 static uint16_t takeup_ms = 0;      // millisecond counter, from Task1Ms()
 static uint16_t takeup_last_ms = 0; // counter value at the previous HTM frame
+static uint16_t takeup_dt_ms = 0;   // measured time between the last two frames
 
 // Move value a fraction (frac/1000 per 7 ms) of the way toward goal.
 // If the step rounds to nothing, go straight to the goal, so the ease always
@@ -735,6 +736,7 @@ static int16_t ShapeMg2Takeup(int16_t target, int16_t mg2Rpm) {
   uint16_t now = takeup_ms;
   uint16_t dt = (uint16_t)(now - takeup_last_ms);
   takeup_last_ms = now;
+  takeup_dt_ms = dt; // also used by the lift-off limit in Gs450hShapeTorque
 
   if (step == 0 && zeroEase == 0 && zeroHold == 0) {
     // Shaper off: pass the request straight through.
@@ -920,6 +922,41 @@ static int16_t LimitDrive(int16_t now, int16_t shaped, int dsgn) {
   return now;
 }
 
+// Lift-off rule (Damien): once the request is 0 or regen (pedal lifted, or
+// backed off into the regen zone) while drive torque is still on the wire,
+// that drive torque must fall at least as fast as an exponential with a
+// 70 ms time constant from the level at the lift, never rise, and be exactly
+// 0 by 300 ms after the lift.
+#define GS_LIFT_TAU_MS 70
+#define GS_LIFT_MAX_MS 300
+// Brake: cut at once on a press, but only let drive torque back once the
+// brake input has been clear for this many frames in a row (about 12-20 ms),
+// so a one-frame glitch on the brake input cannot kick the driveline.
+#define GS_BRAKE_CLEAR_FRAMES 3
+static int gs_last_dsgn = 0;    // drive direction on the previous frame
+static bool gs_lift_on = false; // a lift-off fall of drive torque is running
+static uint16_t gs_lift_ms = 0; // time since that fall started
+static uint8_t gs_brake_clear = GS_BRAKE_CLEAR_FRAMES + 1; // clear frames
+
+// Limit "now" (the slewed value) so that drive torque is at least
+// dt/70 of the way lower than "prev" (last frame's value). Each frame then
+// keeps at or below the 70 ms exponential (1 - x is never above e^-x),
+// whatever the frame time. Only ever lowers drive torque, never raises it.
+static int16_t GsLiftLimit(int16_t prev, int16_t now, int dsgn, uint16_t dt) {
+  int32_t mag = ABS((int32_t)prev);
+
+  if (!IsDriveVal(now, dsgn))
+    return now;
+  if (dt > GS_LIFT_TAU_MS) // a long gap: the curve is already below 37 %
+    dt = GS_LIFT_TAU_MS;   // (and this keeps mag * dt from overflowing)
+  mag -= (mag * dt + GS_LIFT_TAU_MS - 1) / GS_LIFT_TAU_MS; // rounded up
+  if (mag < 0)
+    mag = 0;
+  if (ABS((int32_t)now) > mag)
+    return (int16_t)(dsgn < 0 ? -mag : mag);
+  return now;
+}
+
 static int16_t GsStepToward(int16_t now, int16_t target, int step) {
   int32_t delta;
 
@@ -955,8 +992,11 @@ static void PutLeI16(uint8_t *p, int16_t v) {
 static void Gs450hShapeTorque(int16_t *final1, int16_t *final2, int16_t *slot1,
                               int16_t *slot2, int16_t mg2Rpm) {
   int dir = Param::GetInt(Param::dir);
-  bool forceOff = TorqueCut || (Param::GetInt(Param::opmode) != MOD_RUN) ||
-                  dir == 0 || dir == 2;
+  // utils::ForceCut: the throttle code forced torque to 0 because of a fault
+  // (pot out of range, bad pot mode, not in RUN), so cut on this frame too.
+  bool forceOff = TorqueCut || utils::ForceCut ||
+                  (Param::GetInt(Param::opmode) != MOD_RUN) || dir == 0 ||
+                  dir == 2;
   int step1 = Param::GetInt(Param::Gs1Slew);
   int step2 = Param::GetInt(Param::Gs2Slew);
   int flagStep = Param::GetInt(Param::GsFlagStep);
@@ -969,6 +1009,8 @@ static void Gs450hShapeTorque(int16_t *final1, int16_t *final2, int16_t *slot1,
   if (forceOff) {
     mg1_final = 0;
     mg2_final = 0;
+    gs_last_dsgn = DriveSign(); // so Neutral -> Drive is not a "change"
+    gs_lift_on = false;
     *slot1 = 0;
     *slot2 = 0;
     *final1 = 0;
@@ -994,12 +1036,75 @@ static void Gs450hShapeTorque(int16_t *final1, int16_t *final2, int16_t *slot1,
   cmd2 = GsDeadband(mg2_shaped);
   *slot1 = mg1_torque;
   *slot2 = mg2_shaped;
+  int dsgn = DriveSign();
+  // Safety: a direct Drive <-> Reverse change (no Neutral in between) clears
+  // both slew states on this frame, so no torque for the old direction is
+  // left on the wire. The new direction then builds from 0 at the normal
+  // slew. (Neutral and Park are already cut by forceOff above.)
+  if (dsgn != gs_last_dsgn) {
+    mg1_final = 0;
+    mg2_final = 0;
+    gs_lift_on = false;
+  }
+  gs_last_dsgn = dsgn;
   // With the take-up shaper on, the slew must not keep drive torque that
   // the shaper has already cut or lowered (pedal released, brake pressed).
   if (TakeupShaperOn())
-    mg2_final = LimitDrive(mg2_final, mg2_shaped, DriveSign());
+    mg2_final = LimitDrive(mg2_final, mg2_shaped, dsgn);
+  int16_t prev1 = mg1_final;
+  int16_t prev2 = mg2_final;
   mg1_final = GsStepToward(mg1_final, cmd1, step1);
   mg2_final = GsStepToward(mg2_final, cmd2, step2);
+  // Safety, lift-off: when a motor's request is <= 0 in the drive direction
+  // (0 or regen) but drive torque is still on the wire, it falls each frame by the bigger of
+  // its slew step and the 70 ms exponential step for the measured frame
+  // time. From 300 ms after the lift it is 0. Below about 120 Nm (4 ms
+  // frames; about 70 Nm at 7 ms frames) the slew step is already the bigger
+  // one, so small lift-offs are unchanged. A new press ends the lift, and
+  // the rise is slewed as before.
+  bool lift1 = PedalReleased(cmd1, dsgn) && IsDriveVal(mg1_final, dsgn);
+  bool lift2 = PedalReleased(cmd2, dsgn) && IsDriveVal(mg2_final, dsgn);
+  if (lift1 || lift2) {
+    // Time since the lift, counting this frame's time too, so the 300 ms
+    // backstop runs from the lift itself. At least 1 ms per frame, so the
+    // backstop still runs out even if the millisecond counter were to stop.
+    uint16_t liftDt = (takeup_dt_ms > 0) ? takeup_dt_ms : 1;
+    if (!gs_lift_on) {
+      gs_lift_on = true;
+      gs_lift_ms = liftDt;
+    } else if (gs_lift_ms < GS_LIFT_MAX_MS) {
+      gs_lift_ms += liftDt;
+    }
+    if (lift1)
+      mg1_final = (gs_lift_ms >= GS_LIFT_MAX_MS)
+                      ? 0
+                      : GsLiftLimit(prev1, mg1_final, dsgn, takeup_dt_ms);
+    if (lift2)
+      mg2_final = (gs_lift_ms >= GS_LIFT_MAX_MS)
+                      ? 0
+                      : GsLiftLimit(prev2, mg2_final, dsgn, takeup_dt_ms);
+  } else {
+    gs_lift_on = false;
+  }
+  // Safety, with every setting (take-up shaper on or off): when the brake is
+  // pressed, no drive torque goes out on this frame. Without this, Gs1Slew /
+  // Gs2Slew would walk drive torque down a step per frame (54 counts =
+  // 6.75 Nm for MG2), so after a brake press with the pedal still down a
+  // high drive request stayed on the wire for over 0.1 s. Regen still
+  // builds up at the normal slew rate from zero. Roll-back "flip" torque
+  // (drive-signed torque that slows the car rolling the wrong way) is cut
+  // too while the brake is on: the friction brake holds the car.
+  // Faults, shifts, Neutral and Park are already cut at once by forceOff.
+  if (Param::GetBool(Param::din_brake))
+    gs_brake_clear = 0;
+  else if (gs_brake_clear <= GS_BRAKE_CLEAR_FRAMES)
+    gs_brake_clear++;
+  if (gs_brake_clear <= GS_BRAKE_CLEAR_FRAMES) {
+    if (IsDriveVal(mg1_final, dsgn))
+      mg1_final = 0;
+    if (IsDriveVal(mg2_final, dsgn))
+      mg2_final = 0;
+  }
   *final1 = mg1_final;
   *final2 = mg2_final;
 }
