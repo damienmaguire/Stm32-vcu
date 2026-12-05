@@ -59,6 +59,7 @@ float IDCprevspnt = 0;
 // internal variable, reused every time the function is called
 static float throttleRamped = 0.0;
 static float SpeedFiltered = 0.0;
+#define SPEED_FILTER_TICKS 20.0f // regen-taper speed filter, in 10 ms calls
 
 static float regenlim = 0;
 
@@ -152,13 +153,22 @@ float Throttle::CalcThrottle(int potval, int potIdx, bool brkpedal) {
     speed *= -1;
   }
 
+  // Low-pass the speed used for the regen taper (time constant about 0.2 s at
+  // the 10 ms call rate). The motor speed rings at about 5 Hz after a
+  // take-up; the taper turns that ring into a +-tens of Nm swing of the
+  // request, which can cross zero. Standstill (under 100 rpm) is still judged
+  // on the raw speed, so regen cannot linger after the car has stopped.
+  SpeedFiltered += ((float)speed - SpeedFiltered) / SPEED_FILTER_TICKS;
+  int rawSpeed = speed;
+  speed = (int)(SpeedFiltered + 0.5f);
+
   if (dir == 0) // neutral no torque command
   {
     return 0;
   }
 
   if (brkpedal) {
-    if (speed < 100 || speed < regenendRpm) {
+    if (rawSpeed < 100 || speed < regenendRpm) {
       return 0;
     } else if (speed < regenRpm) {
       potnom = utils::changeFloat(speed, regenendRpm, regenRpm, 0,
@@ -210,7 +220,7 @@ float Throttle::CalcThrottle(int potval, int potIdx, bool brkpedal) {
   // Do clever bits for regen and such.
   // No regen under 100 rpm or speed under regenendRpm or regen explicitly
   // disabled
-  if (speed < 100 || speed < regenendRpm || noregenreq) {
+  if (rawSpeed < 100 || speed < regenendRpm || noregenreq) {
     regenlim = 0;
   } else if (speed < regenRpm) {
     regenlim = utils::changeFloat(speed, regenendRpm, regenRpm, 0,
