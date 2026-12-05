@@ -26,10 +26,15 @@
    2. Temporary parameters (id = 0)
    3. Display values
  */
-// Next param id (increase when adding new parameter!): 173
+// Next param id (increase when adding new parameter!): 178
 // Gs2Slew, Gs1Slew, GsFlagStep and GsTqBand shape GS450H inverter torque.
 // The OEM addresses are in GS450H.cpp. The GS450h vehicle class uses
 // VehicleCan only.
+// GsTakeup, GsTakeupAcc, GsTakeupBand, GsZeroEase and GsZeroHold are the
+// GS450H MG2 take-up shaper (same as Vehicle_Testing PR 306, which uses ids
+// 165-169 there). GsTakeup, GsZeroEase and GsZeroHold all 0 = shaper off.
+// Drive torque is always cut at once when the pedal is released or the
+// brake is pressed.
 /*              category     name         unit       min     max     default id
  */
 #define PARAM_LIST                                                             \
@@ -93,6 +98,11 @@
   PARAM_ENTRY(CAT_LEXUS, GsFlagStep, "dig", 1, 4000, 128, 170)                 \
   PARAM_ENTRY(CAT_LEXUS, GsTqBand, "dig", 0, 1000, 0, 171)                     \
   PARAM_ENTRY(CAT_LEXUS, MthGateEn, ONOFF, 0, 1, 0, 172)                       \
+  PARAM_ENTRY(CAT_LEXUS, GsTakeup, "dig/frame", 0, 100, 0, 173)                \
+  PARAM_ENTRY(CAT_LEXUS, GsTakeupAcc, "dig/frame2", 0, 10, 1, 174)             \
+  PARAM_ENTRY(CAT_LEXUS, GsTakeupBand, "dig", 0, 3500, 320, 175)               \
+  PARAM_ENTRY(CAT_LEXUS, GsZeroEase, "/1000", 0, 1000, 0, 176)                 \
+  PARAM_ENTRY(CAT_LEXUS, GsZeroHold, "ms", 0, 2000, 0, 177)                    \
   PARAM_ENTRY(CAT_CRUISE, cruisestep, "rpm", 1, 1000, 200, 29)                 \
   PARAM_ENTRY(CAT_CRUISE, cruiseramp, "rpm/100ms", 1, 1000, 20, 30)            \
   PARAM_ENTRY(CAT_CRUISE, regenlevel, "", 0, 3, 2, 31)                         \
