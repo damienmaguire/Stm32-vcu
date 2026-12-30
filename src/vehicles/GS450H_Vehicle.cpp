@@ -38,7 +38,10 @@
  * sends them.
  *
  * The engine ECU is also gone, so this class sends its static
- * engine-off frames: 0x039, 0x2C4, 0x3C8, 0x3CF, 0x52C, 0x5D4.
+ * engine-off frames: 0x039, 0x2C4, 0x3C8, 0x3CF, 0x52C, 0x5D4,
+ * and the remaining engine frames 0x484, 0x498, 0x4C1, 0x552,
+ * 0x5CC and 0x5F8. Those last six are sent byte-for-byte, with no
+ * Toyota checksum.
  * Three HV-ECU frames that lived on the engine-side bus are sent too:
  * 0x348, 0x3CA and 0x529. The rest of that engine-side HV-ECU set is
  * sent as well, so the PCS ECU still hears the HV-ECU: 0x037, 0x2C1,
@@ -98,6 +101,13 @@ static const uint8_t k3C8[6] = {0x00, 0x2D, 0x00, 0x00, 0x00, 0xFE};
 static const uint8_t k3CF[5] = {0x10, 0x07, 0x0C, 0x04, 0xFE};
 static const uint8_t k52C[2] = {0x23, 0x48};
 static const uint8_t k5D4[3] = {0x24, 0x00, 0x00};
+// Remaining engine ECU frames. Sent as listed, with no checksum.
+static const uint8_t k484[5] = {0x00, 0x3A, 0x00, 0x0B, 0xB0};
+static const uint8_t k498[8] = {0x00, 0x00, 0x00, 0x1D, 0xAE, 0x00, 0x00, 0x06};
+static const uint8_t k4C1[8] = {0x01, 0x00, 0x09, 0x05, 0x00, 0x00, 0x00, 0x00};
+static const uint8_t k552[3] = {0x14, 0x20, 0x88};
+static const uint8_t k5CC[3] = {0x24, 0x01, 0xED};
+static const uint8_t k5F8[4] = {0x25, 0x00, 0x00, 0x00};
 // HV-ECU frames from the engine-side bus, Ready log.
 static const uint8_t k348[8] = {0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xD3};
 static const uint8_t k3CA[6] = {0x00, 0x20, 0x00, 0x00, 0x00, 0xF3};
@@ -144,6 +154,9 @@ static const GsTx kTx[] = {
     {0x528, 500, 32, 4, 0, k528},  {0x59D, 1000, 33, 3, 0, k59D},
     {0x5B2, 5000, 34, 4, 0, k5B2}, {0x5C8, 1000, 35, 6, 0, k5C8},
     {0x5EC, 500, 36, 7, 0, k5EC},  {0x602, 30000, 37, 2, 0, k602},
+    {0x484, 1000, 38, 5, 0, k484}, {0x498, 500, 39, 8, 0, k498},
+    {0x4C1, 910, 40, 8, 0, k4C1},  {0x552, 6400, 41, 3, 0, k552},
+    {0x5CC, 1280, 42, 3, 0, k5CC}, {0x5F8, 1152, 43, 4, 0, k5F8},
 };
 
 // 0x0B0 / 0x0B2: firmware uses the speed only when these b4 bits are
