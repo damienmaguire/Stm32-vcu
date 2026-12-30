@@ -20,7 +20,8 @@
 #include "vehicles/GS450H_Vehicle.h"
 #include "digio.h"
 
-/* One bus: VehicleCan, the chassis bus (firmware bus 2 / logger bus 0).
+/* One bus: VehicleCan. CAN No.1 and CAN No.2 are joined on the car, so
+ * chassis frames and the old engine-side frames all go out here.
  * Periods below are the firmware tick counts at ROM 0x8654 (1 tick =
  * 1.024 ms), used as milliseconds. The extra HV-box frames are not in
  * that table. Their periods use the same tick-as-millisecond counts:
@@ -31,11 +32,15 @@
  *
  * The first six frames already bring the brake ECU to Ready. The
  * HV-ECU box also sends 0x2E4, 0x346, 0x347, 0x524, 0x579, 0x5B6 and
- * 0x56A on this bus. Those frames disappear when the box is unplugged.
+ * 0x56A. Those frames disappear when the box is unplugged.
  * They are sent here with the Ready-log payloads. 0x347 byte 6 walks
  * a fixed list, not a +1 counter: 0B 84 55 06 0F 00 11 02. The last
- * byte is recomputed after that step. VIN-like 0x553/554/555 and the
- * engine-ECU frames are left out.
+ * byte is recomputed after that step.
+ *
+ * The engine ECU is also gone, so this class sends its static
+ * engine-off frames: 0x039, 0x2C4, 0x3C8, 0x3CF, 0x52C, 0x5D4.
+ * Three HV-ECU frames that lived on the engine-side bus are sent too:
+ * 0x348, 0x3CA and 0x529. VIN-like 0x553/554/555 are still left out.
  *
  * Gear is not on this bus once the HV-ECU is gone. Param::dir is what
  * SelectDirection already chose (2 park, -1 reverse, 0 neutral,
@@ -86,6 +91,17 @@ static const uint8_t k524[2] = {0x53, 0x00};
 static const uint8_t k579[3] = {0x64, 0x00, 0x01};
 static const uint8_t k5B6[3] = {0x64, 0x04, 0x00};
 static const uint8_t k56A[3] = {0x54, 0x21, 0x00};
+// Engine ECU stand-in. Payloads are engine-off / RPM 0 / warm coolant.
+static const uint8_t k039[5] = {0x24, 0x02, 0x77, 0x80, 0x5B};
+static const uint8_t k2C4[8] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xCE};
+static const uint8_t k3C8[6] = {0x00, 0x2D, 0x00, 0x00, 0x00, 0xFE};
+static const uint8_t k3CF[5] = {0x10, 0x07, 0x0C, 0x04, 0xFE};
+static const uint8_t k52C[2] = {0x23, 0x48};
+static const uint8_t k5D4[3] = {0x24, 0x00, 0x00};
+// HV-ECU frames from the engine-side bus, Ready log.
+static const uint8_t k348[8] = {0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xD3};
+static const uint8_t k3CA[6] = {0x00, 0x20, 0x00, 0x00, 0x00, 0xF3};
+static const uint8_t k529[8] = {0x29, 0x00, 0x00, 0x83, 0x00, 0x00, 0x00, 0x00};
 // 0x347 byte 6. Fixed order from the Ready log, not a rolling count.
 static const uint8_t k347Mux[8] = {0x0B, 0x84, 0x55, 0x06,
                                    0x0F, 0x00, 0x11, 0x02};
@@ -98,7 +114,11 @@ static const GsTx kTx[] = {
     {0x2E4, 24, 6, 5, 1, k2E4},     {0x346, 48, 7, 4, 1, k346},
     {0x347, 48, 8, 8, 1, k347},     {0x524, 500, 11, 2, 0, k524},
     {0x579, 977, 12, 3, 0, k579},   {0x5B6, 977, 13, 3, 0, k5B6},
-    {0x56A, 10000, 14, 3, 0, k56A},
+    {0x56A, 10000, 14, 3, 0, k56A}, {0x039, 8, 0, 5, 1, k039},
+    {0x2C4, 24, 15, 8, 1, k2C4},    {0x348, 41, 16, 8, 1, k348},
+    {0x3C8, 65, 17, 6, 1, k3C8},    {0x3CA, 101, 18, 6, 1, k3CA},
+    {0x3CF, 131, 19, 5, 1, k3CF},   {0x529, 1000, 20, 8, 0, k529},
+    {0x5D4, 1024, 21, 3, 0, k5D4},  {0x52C, 1280, 22, 2, 0, k52C},
 };
 
 // 0x0B0 / 0x0B2: firmware uses the speed only when these b4 bits are
