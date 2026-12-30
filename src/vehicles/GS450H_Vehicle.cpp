@@ -37,11 +37,12 @@
  * No.1 and CAN No.2 joined, another module still in the car already
  * sends them.
  *
- * The engine ECU is also gone, so this class sends its static
- * engine-off frames: 0x039, 0x2C4, 0x3C8, 0x3CF, 0x52C, 0x5D4,
- * and the remaining engine frames 0x484, 0x498, 0x4C1, 0x552,
- * 0x5CC and 0x5F8. Those last six are sent byte-for-byte, with no
- * Toyota checksum.
+ * The engine ECU is also gone, so this class sends its engine-off
+ * frames: 0x039, 0x2C4, 0x3C8, 0x3CF, 0x52C, 0x5D4, and the remaining
+ * engine frames 0x484, 0x498, 0x4C1, 0x552, 0x5CC and 0x5F8. Coolant
+ * bytes on 0x039, 0x484, 0x498 and 0x52C follow the inverter
+ * temperature. The outside-temp bytes stay as logged. 0x484, 0x498,
+ * 0x4C1, 0x552, 0x5CC and 0x5F8 have no Toyota checksum.
  * Three HV-ECU frames that lived on the engine-side bus are sent too:
  * 0x348, 0x3CA and 0x529. The rest of that engine-side HV-ECU set is
  * sent as well, so the PCS ECU still hears the HV-ECU: 0x037, 0x2C1,
@@ -185,6 +186,70 @@ static void Age(uint16_t *n) {
     (*n)++;
 }
 
+static int RoundNearest(float x) {
+  return (int)(x + (x >= 0.0f ? 0.5f : -0.5f));
+}
+
+// Dash coolant gauge from the inverter temperature (Param::tmphs).
+// G = 15 + (tmphs - 15) * 1.5, held between 15 and 110 C.
+// Inverter 15 C reads cold, 65 C is about 90 C (needle mid),
+// 75 C is 105 C (high). Change the 1.5 and the 15 / 110 limits to retune.
+static float GaugeTempC() {
+  float t = Param::GetFloat(Param::tmphs);
+  float g = 15.0f + (t - 15.0f) * 1.5f;
+
+  if (g < 15.0f)
+    g = 15.0f;
+  if (g > 110.0f)
+    g = 110.0f;
+  return g;
+}
+
+// 0x52C byte 1. Straight lines between these gauge temperatures.
+// 0x00 means a sensor fault, so the byte stays between 0x20 and 0xDC.
+static uint8_t CoolantGaugeByte(float g) {
+  static const float kTempC[] = {15, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110};
+  static const uint8_t kByte[] = {0x20, 0x29, 0x3D, 0x52, 0x65, 0x7A,
+                                  0x8E, 0xA1, 0xB6, 0xC9, 0xDC};
+  const unsigned n = sizeof(kTempC) / sizeof(kTempC[0]);
+
+  if (g <= kTempC[0])
+    return kByte[0];
+  if (g >= kTempC[n - 1])
+    return kByte[n - 1];
+
+  for (unsigned i = 1; i < n; i++) {
+    if (g <= kTempC[i]) {
+      float span = kTempC[i] - kTempC[i - 1];
+      float frac = (g - kTempC[i - 1]) / span;
+      int raw = RoundNearest(kByte[i - 1] + frac * (kByte[i] - kByte[i - 1]));
+      if (raw < 0x20)
+        raw = 0x20;
+      if (raw > 0xDC)
+        raw = 0xDC;
+      return (uint8_t)raw;
+    }
+  }
+  return kByte[n - 1];
+}
+
+// Coolant copies that have to agree with the gauge temperature G.
+static void ApplyCoolant(uint16_t id, uint8_t *b) {
+  float g = GaugeTempC();
+  int scaled = RoundNearest(g / 0.625f);
+
+  if (id == 0x52C) {
+    b[0] = 0x23;
+    b[1] = CoolantGaugeByte(g);
+  } else if (id == 0x039) {
+    b[0] = (uint8_t)RoundNearest(g);
+  } else if (id == 0x484) {
+    b[1] = (uint8_t)scaled;
+  } else if (id == 0x498) {
+    b[3] = (uint8_t)(scaled >> 1);
+  }
+}
+
 // 0 P, 1 R, 2 N, 3 D. Same order as 0x120's low nibble.
 int GS450H_Vehicle::GearCode() const {
   int dir = Param::GetInt(Param::dir);
@@ -249,6 +314,7 @@ void GS450H_Vehicle::Task1Ms() {
     for (uint8_t n = 0; n < f->dlc && n < 8; n++)
       b[n] = f->idle[n];
     ApplyGear(f->id, b);
+    ApplyCoolant(f->id, b);
     if (f->checksum)
       b[f->dlc - 1] = ToyotaSum(f->id, b, f->dlc);
     can->Send(f->id, b, f->dlc);
@@ -269,7 +335,17 @@ void GS450H_Vehicle::ApplyBrake() const {
     Param::SetInt(Param::din_brake, 1);
 }
 
-void GS450H_Vehicle::Task10Ms() { ApplyBrake(); }
+void GS450H_Vehicle::Task10Ms() {
+  ApplyBrake();
+  // ShuntType None leaves udc to whoever last wrote it. The Leaf
+  // inverter does the same with its own DC-link reading. STW and the
+  // BMW SP51 already publish the bus voltage when no shunt is fitted,
+  // so those two keep udc. A shunt still overwrites udc in ProcessUdc.
+  int bms = Param::GetInt(Param::BMS_Mode);
+  if (Param::GetInt(Param::ShuntType) == 0 && bms != BMSSTW &&
+      bms != BMSBMW_SP51)
+    Param::SetFloat(Param::udc, Param::GetFloat(Param::INVudc));
+}
 
 void GS450H_Vehicle::Task100Ms() { Param::SetInt(Param::GsGear, GearCode()); }
 
