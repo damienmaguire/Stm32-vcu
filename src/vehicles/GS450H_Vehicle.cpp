@@ -22,10 +22,20 @@
 
 /* One bus: VehicleCan, the chassis bus (firmware bus 2 / logger bus 0).
  * Periods below are the firmware tick counts at ROM 0x8654 (1 tick =
- * 1.024 ms), used as milliseconds.
+ * 1.024 ms), used as milliseconds. The extra HV-box frames are not in
+ * that table. Their periods use the same tick-as-millisecond counts:
+ * 24, 48, 500, 977 and 10000.
  *
  * Toyota checksum, where the OEM checks it:
  *   last = (ID>>8) + (ID&0xFF) + DLC + sum(data[0 .. DLC-2])
+ *
+ * The first six frames already bring the brake ECU to Ready. The
+ * HV-ECU box also sends 0x2E4, 0x346, 0x347, 0x524, 0x579, 0x5B6 and
+ * 0x56A on this bus. Those frames disappear when the box is unplugged.
+ * They are sent here with the Ready-log payloads. 0x347 byte 6 walks
+ * a fixed list, not a +1 counter: 0B 84 55 06 0F 00 11 02. The last
+ * byte is recomputed after that step. VIN-like 0x553/554/555 and the
+ * engine-ECU frames are left out.
  *
  * Gear is not on this bus once the HV-ECU is gone. Param::dir is what
  * SelectDirection already chose (2 park, -1 reverse, 0 neutral,
@@ -67,11 +77,28 @@ static const uint8_t k126[8] = {0x40, 0x00, 0x00, 0x00, 0x26, 0x14, 0xE8, 0x91};
 static const uint8_t k244[8] = {0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5E};
 static const uint8_t k2C6[8] = {0x00, 0x00, 0x10, 0x19, 0x00, 0x00, 0x00, 0xF9};
 static const uint8_t k540[4] = {0x25, 0x80, 0x00, 0x00};
+// Extra HV-box keepalives. Payloads are the Ready log. Checksums on
+// 0x2E4 / 0x346 / 0x347 are filled in at send time.
+static const uint8_t k2E4[5] = {0x00, 0x00, 0x00, 0x00, 0xEB};
+static const uint8_t k346[4] = {0x00, 0x01, 0x00, 0x4E};
+static const uint8_t k347[8] = {0xFF, 0x00, 0x7F, 0x00, 0x01, 0x00, 0x0B, 0xDC};
+static const uint8_t k524[2] = {0x53, 0x00};
+static const uint8_t k579[3] = {0x64, 0x00, 0x01};
+static const uint8_t k5B6[3] = {0x64, 0x04, 0x00};
+static const uint8_t k56A[3] = {0x54, 0x21, 0x00};
+// 0x347 byte 6. Fixed order from the Ready log, not a rolling count.
+static const uint8_t k347Mux[8] = {0x0B, 0x84, 0x55, 0x06,
+                                   0x0F, 0x00, 0x11, 0x02};
+static uint8_t mux347 = 0;
 
 static const GsTx kTx[] = {
-    {0x120, 16, 1, 8, 1, k120}, {0x124, 16, 2, 6, 1, k124},
-    {0x126, 16, 3, 8, 1, k126}, {0x244, 23, 4, 8, 1, k244},
-    {0x2C6, 31, 5, 8, 1, k2C6}, {0x540, 977, 10, 4, 0, k540},
+    {0x120, 16, 1, 8, 1, k120},     {0x124, 16, 2, 6, 1, k124},
+    {0x126, 16, 3, 8, 1, k126},     {0x244, 23, 4, 8, 1, k244},
+    {0x2C6, 31, 5, 8, 1, k2C6},     {0x540, 977, 10, 4, 0, k540},
+    {0x2E4, 24, 6, 5, 1, k2E4},     {0x346, 48, 7, 4, 1, k346},
+    {0x347, 48, 8, 8, 1, k347},     {0x524, 500, 11, 2, 0, k524},
+    {0x579, 977, 12, 3, 0, k579},   {0x5B6, 977, 13, 3, 0, k5B6},
+    {0x56A, 10000, 14, 3, 0, k56A},
 };
 
 // 0x0B0 / 0x0B2: firmware uses the speed only when these b4 bits are
@@ -152,8 +179,10 @@ void GS450H_Vehicle::Task1Ms() {
   tick++;
   Age(&age230);
   Age(&age320);
-  if (!DigIo::t15_digi.Get() || can == 0)
+  if (!DigIo::t15_digi.Get() || can == 0) {
+    mux347 = 0;
     return;
+  }
 
   for (unsigned i = 0; i < sizeof(kTx) / sizeof(kTx[0]); i++) {
     const GsTx *f = &kTx[i];
@@ -164,6 +193,10 @@ void GS450H_Vehicle::Task1Ms() {
     for (uint8_t n = 0; n < f->dlc && n < 8; n++)
       b[n] = f->idle[n];
     ApplyGear(f->id, b);
+    if (f->id == 0x347) {
+      b[6] = k347Mux[mux347];
+      mux347 = (uint8_t)((mux347 + 1) & 7);
+    }
     if (f->checksum)
       b[f->dlc - 1] = ToyotaSum(f->id, b, f->dlc);
     can->Send(f->id, b, f->dlc);
