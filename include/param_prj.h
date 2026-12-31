@@ -172,11 +172,11 @@
   PARAM_ENTRY(CAT_IOPINS, PWM1Func, PWMPINFUNCS, 0, 25, 0, 85)                 \
   PARAM_ENTRY(CAT_IOPINS, PWM2Func, PWMPINFUNCS, 0, 25, 4, 86)                 \
   PARAM_ENTRY(CAT_IOPINS, PWM3Func, PWMPINFUNCS, 0, 25, 2, 87)                 \
-  PARAM_ENTRY(CAT_IOPINS, GP12VInFunc, INPUTPINFUNCS, 0, 19, 12, 98)           \
-  PARAM_ENTRY(CAT_IOPINS, HVReqFunc, INPUTPINFUNCS, 0, 19, 12, 99)             \
-  PARAM_ENTRY(CAT_IOPINS, PB1InFunc, INPUTPINFUNCS, 0, 19, 12, 140)            \
-  PARAM_ENTRY(CAT_IOPINS, PB2InFunc, INPUTPINFUNCS, 0, 19, 12, 141)            \
-  PARAM_ENTRY(CAT_IOPINS, PB3InFunc, INPUTPINFUNCS, 0, 19, 12, 142)            \
+  PARAM_ENTRY(CAT_IOPINS, GP12VInFunc, INPUTPINFUNCS, 0, 26, 12, 98)           \
+  PARAM_ENTRY(CAT_IOPINS, HVReqFunc, INPUTPINFUNCS, 0, 26, 12, 99)             \
+  PARAM_ENTRY(CAT_IOPINS, PB1InFunc, INPUTPINFUNCS, 0, 26, 12, 140)            \
+  PARAM_ENTRY(CAT_IOPINS, PB2InFunc, INPUTPINFUNCS, 0, 26, 12, 141)            \
+  PARAM_ENTRY(CAT_IOPINS, PB3InFunc, INPUTPINFUNCS, 0, 26, 12, 142)            \
   PARAM_ENTRY(CAT_IOPINS, GPA1Func, APINFUNCS, 0, 3, 0, 110)                   \
   PARAM_ENTRY(CAT_IOPINS, GPA2Func, APINFUNCS, 0, 3, 0, 111)                   \
   PARAM_ENTRY(CAT_IOPINS, ppthresh, "dig", 0, 4095, 2500, 114)                 \
@@ -345,9 +345,10 @@
   VALUE_ENTRY(GsBrkAmt, "dig", 2155)                                           \
   VALUE_ENTRY(GsSteer, "dig", 2156)                                            \
   VALUE_ENTRY(GsGear, GSGEAR, 2157)                                            \
-  VALUE_ENTRY(TqFault, TQFAULTS, 2158)
+  VALUE_ENTRY(TqFault, TQFAULTS, 2158)                                         \
+  VALUE_ENTRY(din_park, ONOFF, 2159)
 
-// Next value Id: 2159
+// Next value Id: 2160
 
 // Dead params
 /*
@@ -371,7 +372,7 @@
 
 #define INPUTPINFUNCS                                                          \
   "0=None, 10=HeatReq, 11=HVRequest, 12=DCFCRequest, "                         \
-  "18=Switch_NoRegen, 19=HVIL"
+  "18=Switch_NoRegen, 19=HVIL, 26=Park"
 
 #define PWMPINFUNCS                                                            \
   "0=None, 1=ChaDeMoAlw, 2=OBCEnable, 3=HeaterEnable, 4=RunIndication, "       \

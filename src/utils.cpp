@@ -73,6 +73,19 @@ void GetDigInputs(CanHardware *can) {
                 DigIo::rev_in.Get() | ((canio & CAN_IO_REV) != 0));
   Param::SetInt(Param::din_bms, (canio & CAN_IO_BMS) != 0);
   Param::SetInt(Param::din_12Vgp, DigIo::gp_12Vin.Get());
+  UpdateParkInput();
+}
+
+// Read the GP input assigned as Park, if any. din_park is 1 while that pin
+// is active. If Park is not assigned, din_park stays 0 and nothing else
+// changes. There is no invert setting: GP 12V in and HV request are active
+// high, and PB1/PB2/PB3 are active low because those pins are inverted.
+void UpdateParkInput() {
+  if (IOMatrix::GetPin(IOMatrix::PARK) != &DigIo::dummypin) {
+    Param::SetInt(Param::din_park, IOMatrix::GetPin(IOMatrix::PARK)->Get());
+  } else {
+    Param::SetInt(Param::din_park, 0);
+  }
 }
 
 /**
@@ -182,6 +195,13 @@ float GetUserThrottleCommand() {
   }
 
   if (direction == 2) { // No throttle val if in PARK also.
+    ForceCut = true;
+    return 0.0;
+  }
+
+  // Park on a GP input: no throttle, same as Neutral. If Park is not
+  // assigned to any input, din_park stays off and this does nothing.
+  if (Param::GetBool(Param::din_park)) {
     ForceCut = true;
     return 0.0;
   }
