@@ -185,11 +185,13 @@ static const uint8_t htm_data_setup[100] = {
     0, 0, 0,  0, 0, 0, 0, 0, 0, 0, 0,   0, 0, 0, 0,   0, 0, 4, 0,  0,
     0, 0, 0,  0, 0, 0, 0, 0, 0, 0, 0,   0, 0, 0, 0,   0, 0, 0, 0,  0,
     4, 0, 25, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 0, 128, 0, 0, 0, 37, 1};
+// Byte 60 bit 2 (0x04) is the boost converter gate shutdown. It is held
+// on permanently because the boost stage must never run on this conversion.
 static uint8_t htm_data[105] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,   0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,   0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,   0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 static const uint8_t htm_data_GS300H[105] = {
     0,   14, 0,   2,  0,  0,   0,   0,  0,   0,   0,  0, 0, 23, 0, 97, 0, 0,
     0,   0,  0,   0,  0,  248, 254, 8,  1,   0,   0,  0, 0, 0,  0, 22, 0, 0,
@@ -1157,8 +1159,11 @@ void GS450HClass::Gs450hPackHtm() {
   // (0x079AAC). The running values were not logged.
   // 75-76 stay mg1_torque*4. OEM stores an MG2 Q12 ratio there
   // (0x079F76), not MG1.
-  // Bytes 1, 15-17, 36-38, 60, 62, 71-74 and 77 stay at the existing
+  // Bytes 1, 15-17, 36-38, 62, 71-74 and 77 stay at the existing
   // constants. HTM[0] stays (mg1+mg2)/113.
+  // Byte 60 bit 2 is the boost converter gate shutdown. Hold it on
+  // permanently because the boost stage must never run on this conversion.
+  htm_data[60] |= 0x04;
   // TODO(S-box): do not move 56-57 onto 28-29, do not treat byte 31 as
   // the high half of 30-31, and do not rewrite byte 70. That reading
   // of halfwords 0x30014, 0x30032, 0x30052, 0x3015A, 0x3017A and
@@ -1234,6 +1239,11 @@ void GS450HClass::Task1Ms() {
     if (inv_status == 0) {
       if (tx_complete_flag || !gs450_tx_dma_busy()) {
         tx_complete_flag = false;
+        // Byte 60 bit 2 is the boost converter gate shutdown. Hold it on
+        // permanently because the boost stage must never run on this conversion.
+        // Recalc the checksum so a late re-assert still matches the frame.
+        htm_data[60] |= 0x04;
+        CalcHTMChecksum(80);
         dma_write(htm_data, 80);
       }
     } else {
