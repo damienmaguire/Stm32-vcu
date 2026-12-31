@@ -22,8 +22,8 @@
 
 /* Stand-in for the Lexus GS450h HV-ECU on VehicleCan, which is the
  * chassis bus. The ECM and the original HV-ECU are both removed.
- * Gear on 0x540 and 0x120 comes from Param::dir. Wheel speed, vehicle
- * speed and the brake switch are read back off the same bus.
+ * Gear on 0x540 and 0x120 comes from din_park, then Param::dir. Wheel
+ * speed, vehicle speed and the brake switch are read back off the same bus.
  */
 
 #include "vehicles/vehicle.h"
