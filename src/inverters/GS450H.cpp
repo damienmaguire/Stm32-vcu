@@ -1240,8 +1240,9 @@ void GS450HClass::Task1Ms() {
       if (tx_complete_flag || !gs450_tx_dma_busy()) {
         tx_complete_flag = false;
         // Byte 60 bit 2 is the boost converter gate shutdown. Hold it on
-        // permanently because the boost stage must never run on this conversion.
-        // Recalc the checksum so a late re-assert still matches the frame.
+        // permanently because the boost stage must never run on this
+        // conversion. Recalc the checksum so a late re-assert still matches the
+        // frame.
         htm_data[60] |= 0x04;
         CalcHTMChecksum(80);
         dma_write(htm_data, 80);
