@@ -164,14 +164,14 @@
   PARAM_ENTRY(CAT_CLOCK, Pre_Min, "Mins", 0, 59, 0, 54)                        \
   PARAM_ENTRY(CAT_CLOCK, Pre_Dur, "Mins", 0, 60, 0, 55)                        \
   PARAM_ENTRY(CAT_IOPINS, PumpPWM, PumpOutType, 0, 2, 0, 135)                  \
-  PARAM_ENTRY(CAT_IOPINS, Out1Func, OUTPUTPINFUNCS, 0, 18, 6, 80)              \
-  PARAM_ENTRY(CAT_IOPINS, Out2Func, OUTPUTPINFUNCS, 0, 18, 7, 81)              \
-  PARAM_ENTRY(CAT_IOPINS, Out3Func, OUTPUTPINFUNCS, 0, 18, 3, 82)              \
-  PARAM_ENTRY(CAT_IOPINS, SL1Func, OUTPUTPINFUNCS, 0, 18, 0, 83)               \
-  PARAM_ENTRY(CAT_IOPINS, SL2Func, OUTPUTPINFUNCS, 0, 18, 0, 84)               \
-  PARAM_ENTRY(CAT_IOPINS, PWM1Func, PWMPINFUNCS, 0, 25, 0, 85)                 \
-  PARAM_ENTRY(CAT_IOPINS, PWM2Func, PWMPINFUNCS, 0, 25, 4, 86)                 \
-  PARAM_ENTRY(CAT_IOPINS, PWM3Func, PWMPINFUNCS, 0, 25, 2, 87)                 \
+  PARAM_ENTRY(CAT_IOPINS, Out1Func, OUTPUTPINFUNCS, 0, 27, 6, 80)              \
+  PARAM_ENTRY(CAT_IOPINS, Out2Func, OUTPUTPINFUNCS, 0, 27, 7, 81)              \
+  PARAM_ENTRY(CAT_IOPINS, Out3Func, OUTPUTPINFUNCS, 0, 27, 3, 82)              \
+  PARAM_ENTRY(CAT_IOPINS, SL1Func, OUTPUTPINFUNCS, 0, 27, 0, 83)               \
+  PARAM_ENTRY(CAT_IOPINS, SL2Func, OUTPUTPINFUNCS, 0, 27, 0, 84)               \
+  PARAM_ENTRY(CAT_IOPINS, PWM1Func, PWMPINFUNCS, 0, 27, 0, 85)                 \
+  PARAM_ENTRY(CAT_IOPINS, PWM2Func, PWMPINFUNCS, 0, 27, 4, 86)                 \
+  PARAM_ENTRY(CAT_IOPINS, PWM3Func, PWMPINFUNCS, 0, 27, 2, 87)                 \
   PARAM_ENTRY(CAT_IOPINS, GP12VInFunc, INPUTPINFUNCS, 0, 26, 12, 98)           \
   PARAM_ENTRY(CAT_IOPINS, HVReqFunc, INPUTPINFUNCS, 0, 26, 12, 99)             \
   PARAM_ENTRY(CAT_IOPINS, PB1InFunc, INPUTPINFUNCS, 0, 26, 12, 140)            \
@@ -368,7 +368,7 @@
   "0=None, 1=ChaDeMoAlw, 2=OBCEnable, 3=HeaterEnable, 4=RunIndication, "       \
   "5=WarnIndication, 6=CoolantPump, 7=NegContactor, 8=BrakeLight, "            \
   "9=ReverseLight, 13=BrakeVacPump, 14=CoolingFan, 15=HvActive, "              \
-  "16=ShiftLockNO, 17=PreHeatOut"
+  "16=ShiftLockNO, 17=PreHeatOut, 27=DCDCOff"
 
 #define INPUTPINFUNCS                                                          \
   "0=None, 10=HeatReq, 11=HVRequest, 12=DCFCRequest, "                         \
@@ -379,7 +379,8 @@
   "5=WarnIndication, 6=CoolantPump, 7=NegContactor, 8=BrakeLight, "            \
   "9=ReverseLight, 13=BrakeVacPump, 14=CoolingFan, 15=HvActive, "              \
   "16=ShiftLockNO, 17=PreHeatOut, 20=PwmTim3, 21=CpSpoof, "                    \
-  "22=GS450pump, 23=PwmTempGauge, 24=PwmSocGauge, 25=PwmHeater"
+  "22=GS450pump, 23=PwmTempGauge, 24=PwmSocGauge, 25=PwmHeater, "              \
+  "27=DCDCOff"
 #define APINFUNCS "0=None, 1=ProxPilot, 2=BrakeVacSensor, 3=HeaterPot"
 #define SHIFTERS "0=None, 1=BMW_F30, 2=JLR_G1, 3=JLR_G2, 4=BMW_E65, 5=PKP2300"
 #define SHNTYPE "0=None, 1=ISA, 2=SBOX, 3=VAG. 4=ISA_udcsw"

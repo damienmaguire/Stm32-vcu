@@ -54,7 +54,9 @@ public: // order of these matters!
     PWMTEMPGAUGE,
     PWMSOCGAUGE,
     PWMHEATER,
-    PARK, // GP input: active means the car is in Park
+    PARK,    // GP input: active means the car is in Park
+    DCDCOFF, // GP output: Set() grounds the pin and holds the DC-DC converter
+             // off
     LAST
   };
   // order of these matters!
