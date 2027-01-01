@@ -80,6 +80,15 @@ static const uint8_t FEEDBACK_MISSING_FRAMES = 3;
 static const uint8_t FEEDBACK_FAULT_FAILURES = 4;
 static uint8_t gs_missed_run = 0; // MTH frames missing in a row
 static uint8_t gs_bad_run = 0;    // MTH frames not accepted in a row
+// After the first MTH reply, inv_status stays 0 and ZV only sends running
+// HTM frames. Key-off drops MREL and the MG-ECU powers down, but ZV stays
+// up. The next key-on then gets running frames with no setup handshake, and
+// the MG-ECU can run the boost converter even with HTM[60] bit 2 set. 16
+// missed frames in a row is about 80-100 ms with the short MTH_WAIT_MS wait
+// (a missed running exchange is about 6 ms), long enough that the MG-ECU
+// has powered down rather than dropped a frame or two. Then inv_status goes
+// back to 1 so the next power-up gets htm_data_setup again.
+static const uint8_t GS_MTH_LOST_FRAMES = 16;
 
 // Double buffering for DMA to prevent data corruption
 static uint8_t rx_buffer_a[140];
@@ -1323,6 +1332,17 @@ void GS450HClass::Task1Ms() {
         if (gs_missed_run >= FEEDBACK_MISSING_FRAMES) {
           mg1_speed = 0;
           mg2_speed = 0;
+        }
+        // Link gone long enough that the MG-ECU has powered down. Ask for
+        // the setup handshake again on the next key-on. Case 1 treats the
+        // last MTH reply's byte 1 != 0 as a live handshake, so clear that
+        // byte or the next setup send would drop inv_status straight back
+        // to 0 with no real reply. The short MTH_WAIT_MS wait stays in use
+        // while inv_status is 0; once it is 1 the long RX_TIMEOUT_MS wait
+        // is used again, same as at first power-up.
+        if (gs_missed_run >= GS_MTH_LOST_FRAMES) {
+          inv_status = 1;
+          processing_rx_buffer[1] = 0;
         }
         Param::SetInt(Param::cruisespeed, 0);
         Gs450hPackHtm();
