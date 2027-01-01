@@ -780,7 +780,16 @@ static void Ms10Task(void) {
     preheater.SetInitByPreHeat(false);
     maintainer12V.SetInitByMaintainer(false);
 
-    DigIo::inv_out.Clear();                           // inverter power off
+    // GS450h: keep MREL (inv_out) on while ignition T15 is on, as the stock
+    // HV-ECU did. The MG-ECU, DC-DC and inverter pump are powered from MREL.
+    // Ready() is the ignition check the rest of this mode machine already
+    // uses; on the GS450h class it is the T15 input.
+    if (Param::GetInt(Param::Vehicle) == vehicles::vGS450H &&
+        selectedVehicle->Ready()) {
+      DigIo::inv_out.Set();
+    } else {
+      DigIo::inv_out.Clear(); // inverter power off
+    }
     IOMatrix::GetPin(IOMatrix::COOLANTPUMP)->Clear(); // Coolant pump off if
                                                       // used
     Param::SetInt(
