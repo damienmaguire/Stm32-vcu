@@ -443,6 +443,13 @@ static void Ms100Task(void) {
   } else {
     IOMatrix::GetPin(IOMatrix::RUNINDICATION)->Clear();
   }
+  // DC-DC converter: output grounds (DC-DC off) in Off, Precharge, PchFail,
+  // Charge etc; released only in Run.
+  if (opmode == MOD_RUN) {
+    IOMatrix::GetPin(IOMatrix::DCDCOFF)->Clear();
+  } else {
+    IOMatrix::GetPin(IOMatrix::DCDCOFF)->Set();
+  }
   // end lights
 
   Param::SetFloat(
