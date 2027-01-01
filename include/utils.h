@@ -47,6 +47,7 @@ float ProcessThrottle(int);
 float ProcessUdc(int);
 void CalcSOC();
 void GetDigInputs(CanHardware *);
+void UpdateParkInput();
 void PostErrorIfRunning(ERROR_MESSAGE_NUM);
 void SelectDirection(Vehicle *, Shifter *);
 void displayThrottle();

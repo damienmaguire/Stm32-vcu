@@ -644,6 +644,11 @@ static void Ms10Task(void) {
   if (DigIo::brake_in.Get() || (Param::GetInt(Param::canio) & CAN_IO_BRAKE))
     Param::SetInt(Param::din_brake, 1);
 
+  // Take Park on this tick as well: GetDigInputs runs later, so without this
+  // the throttle would see Park 10 ms late. If Park is not assigned, this
+  // leaves din_park off.
+  utils::UpdateParkInput();
+
   bool regenFlip = false; // regen turned round to stop a roll-back
   // Global torque stage: update its slow speed every cycle. While the stage is
   // on, the throttle's regen taper uses it; off, the throttle is unchanged.

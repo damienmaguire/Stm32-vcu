@@ -50,17 +50,18 @@
  * 0x526, 0x527, 0x528, 0x59D, 0x5B2, 0x5C8, 0x5EC and 0x602.
  * VIN-like 0x553/554/555 are still left out.
  *
- * Gear is not on this bus once the HV-ECU is gone. Param::dir is what
- * SelectDirection already chose (2 park, -1 reverse, 0 neutral,
- * 1 drive). That is published as:
+ * Gear is not on this bus once the HV-ECU is gone. If din_park is on
+ * the dash shows Park. Otherwise Param::dir is what SelectDirection
+ * already chose (2 park, -1 reverse, 0 neutral, 1 drive). That is
+ * published as:
  *   0x540 byte 1 high nibble, one-hot: 0x80 P, 0x40 R, 0x20 N, 0x10 D.
  *     P/R/D are [C] in the creep log. N is [I] (firmware shift logic,
  *     not seen in a log).
  *   0x120 byte 5 low nibble: 0 P, 1 R, 2 N, 3 D. N is [I].
  * Byte 0 of 0x540 stays the logged header 0x25. The other bits of
  * byte 1, and the high nibble of 0x120 byte 5, stay as logged.
- * Neutral while the car is not in RUN and is stopped is sent as Park,
- * so a setup with no park switch does not sit in N on the dash.
+ * Stock ECU sends 0x540 byte 0 = 0xA5 for about 1 s after a gear
+ * change. That is not implemented; it is unknown if the dash needs it.
  *
  * 0x244 byte 6 follows the accelerator in creep, 0x00-0x0D [I]. Those
  * counts are not a known fraction of potnom, so the logged byte stays.
@@ -252,6 +253,10 @@ static void ApplyCoolant(uint16_t id, uint8_t *b) {
 
 // 0 P, 1 R, 2 N, 3 D. Same order as 0x120's low nibble.
 int GS450H_Vehicle::GearCode() const {
+  // Park switch wins. Otherwise use the direction SelectDirection chose.
+  if (Param::GetBool(Param::din_park))
+    return 0;
+
   int dir = Param::GetInt(Param::dir);
 
   if (dir == 2)
@@ -260,10 +265,6 @@ int GS450H_Vehicle::GearCode() const {
     return 1;
   if (dir > 0)
     return 3;
-  // Neutral. Not in RUN and stopped is shown as Park.
-  if (Param::GetInt(Param::opmode) != MOD_RUN &&
-      Param::GetFloat(Param::Veh_Speed) < 1.0f)
-    return 0;
   return 2;
 }
 
@@ -274,7 +275,10 @@ void GS450H_Vehicle::ApplyGear(uint16_t id, uint8_t *b) const {
     // High nibble stays the logged 0x2. Low nibble is the gear code.
     b[5] = (uint8_t)((b[5] & 0xF0) | (code & 0x0F));
   } else if (id == 0x540) {
-    // One-hot in the high nibble. Low nibble stays as logged (0).
+    // One-hot in the high nibble: P=0x80, R=0x40, N=0x20, D=0x10.
+    // Byte 0 stays 0x25. Other bytes stay as logged. No checksum.
+    // Stock ECU sends byte 0 = 0xA5 for about 1 s after a gear change.
+    // That is not implemented; it is unknown if the dash needs it.
     static const uint8_t kNibble[4] = {0x80, 0x40, 0x20, 0x10};
     b[1] = (uint8_t)(kNibble[code] | (b[1] & 0x0F));
   }

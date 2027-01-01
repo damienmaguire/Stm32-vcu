@@ -54,6 +54,7 @@ public: // order of these matters!
     PWMTEMPGAUGE,
     PWMSOCGAUGE,
     PWMHEATER,
+    PARK, // GP input: active means the car is in Park
     LAST
   };
   // order of these matters!
